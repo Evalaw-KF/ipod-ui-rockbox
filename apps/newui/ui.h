@@ -61,6 +61,7 @@ void ui_message(const char *text);           /* short black message box  */
 void ui_set_title(struct ui_screen *s, const char *title); /* UTF-8 safe copy */
 void ui_redraw(void);                        /* request a fresh frame    */
 bool ui_motion(void);                        /* motion switched on?      */
+int  ui_wheel_steps(bool accel);             /* steps for this wheel event */
 
 /* ---- screens defined elsewhere -------------------------------------- */
 

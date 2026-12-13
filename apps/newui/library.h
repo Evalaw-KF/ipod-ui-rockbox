@@ -26,7 +26,9 @@ int library_count_artists(void);
 int library_count_albums(void);
 
 void library_shuffle_songs(void);
-void library_after_usb(void);         /* rescan the disk for changes */
+void library_after_usb(void);
+/* While a big list plays: the song's position in the whole list. */
+bool library_queue_position(int *pos, int *total);         /* rescan the disk for changes */
 /* Database build progress: fills a status line, returns 0..1000 or -1. */
 int library_progress(char *line, size_t n);   /* play everything shuffled, show Now Playing */
 

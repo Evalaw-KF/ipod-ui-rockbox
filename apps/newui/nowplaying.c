@@ -22,6 +22,7 @@
 #include "gfx.h"
 #include "ui.h"
 #include "nowplaying.h"
+#include "library.h"
 
 #define L        UI_MARGIN
 #define R        (UI_W - UI_MARGIN)
@@ -145,7 +146,12 @@ static void np_draw(struct ui_screen *s, long now)
         ix -= IC_SHUFFLE.w;
         gfx_icon(ix, 29, &IC_SHUFFLE, C_DARK);
     }
-    snprintf(buf, sizeof buf, "%d of %d", playlist_get_display_index(), playlist_amount());
+    int qpos, qtotal;
+    if (!library_queue_position(&qpos, &qtotal)) {
+        qpos = playlist_get_display_index();
+        qtotal = playlist_amount();
+    }
+    snprintf(buf, sizeof buf, "%d of %d", qpos, qtotal);
     gfx_text(L, 28, buf, C_DARK, false);
 
     /* title (file name if untagged), artist, album */
@@ -218,7 +224,7 @@ static bool np_key(struct ui_screen *s, long key, bool repeat)
     switch (key) {
         case BUTTON_SCROLL_FWD:
         case BUTTON_SCROLL_BACK: {
-            int d = key == BUTTON_SCROLL_FWD ? 1 : -1;
+            int d = (key == BUTTON_SCROLL_FWD ? 1 : -1) * ui_wheel_steps(false);
             if (np.mode == NP_SCRUB && id3) {
                 long len = id3->length;
                 np.scrub_ms += d * 3000L;
@@ -291,4 +297,63 @@ void nowplaying_next(void)
     cancel_scrub();
     if (active())
         audio_next();
+}
+
+/* Hold to seek: after SEEK_HOLD the song moves at 4x, after 3 s at 16x;
+ * the bar shows the scrub marker and playback jumps there on release. */
+#define SEEK_HOLD (HZ / 2)
+static struct {
+    long key, down, last;
+    bool seeking;
+} sk;
+
+bool nowplaying_skip_key(long key, bool repeat, bool release)
+{
+    if (key != BUTTON_LEFT && key != BUTTON_RIGHT)
+        return false;
+    if (!repeat && !release) {                 /* pressed */
+        sk.key = key;
+        sk.down = sk.last = current_tick;
+        sk.seeking = false;
+        return true;
+    }
+    if (key != sk.key)
+        return true;
+    struct mp3entry *id3 = active() ? audio_current_track() : NULL;
+
+    if (repeat) {                              /* held */
+        if (!id3)
+            return true;
+        if (!sk.seeking) {
+            if (TIME_BEFORE(current_tick, sk.down + SEEK_HOLD))
+                return true;
+            sk.seeking = true;
+            sk.last = current_tick;
+            np.seek_pending = false;
+            np.scrub_ms = id3->elapsed;
+            np.mode = NP_SCRUB;
+            audio_pre_ff_rewind();
+        }
+        long rate = TIME_AFTER(current_tick, sk.down + 3 * HZ) ? 16 : 4;
+        long step = (current_tick - sk.last) * (1000 / HZ) * rate;
+        sk.last = current_tick;
+        np.scrub_ms += key == BUTTON_RIGHT ? step : -step;
+        long len = id3->length;
+        if (np.scrub_ms > len - 1000) np.scrub_ms = len > 1000 ? len - 1000 : 0;
+        if (np.scrub_ms < 0)          np.scrub_ms = 0;
+        np.mode_until = current_tick + SCRUB_TICKS;
+        return true;
+    }
+
+    sk.key = 0;                                /* released */
+    if (sk.seeking) {
+        sk.seeking = false;
+        np.mode = NP_NORMAL;
+        if (active())
+            audio_ff_rewind(np.scrub_ms);
+    } else if (key == BUTTON_LEFT)
+        nowplaying_prev();
+    else
+        nowplaying_next();
+    return true;
 }

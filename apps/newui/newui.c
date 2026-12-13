@@ -260,23 +260,34 @@ static bool step(int ticks, long now)
 
 /* ---- input ----------------------------------------------------------- */
 
+static unsigned long btn_data;   /* the driver's data for the last button */
+
+/* Rows (or steps) for one wheel event. The driver may report several
+ * clicks at once; with accel, a fast spin moves further, as in Rockbox. */
+int ui_wheel_steps(bool accel)
+{
+    int n = 1;
+#ifdef HAVE_WHEEL_ACCELERATION
+    n = accel ? button_apply_acceleration(btn_data) : (int)((btn_data >> 24) & 0x7f);
+#else
+    (void)accel;
+#endif
+    if (n < 1)  n = 1;
+    if (n > 50) n = 50;
+    return n;
+}
+
 static void handle_key(long key, bool repeat)
 {
     struct ui_screen *s = top();
     if (s->key && s->key(s, key, repeat))
         return;
     switch (key) {
-        case BUTTON_SCROLL_FWD:  ui_list_move(&s->list, +1); break;
-        case BUTTON_SCROLL_BACK: ui_list_move(&s->list, -1); break;
+        case BUTTON_SCROLL_FWD:  ui_list_move(&s->list, +ui_wheel_steps(true)); break;
+        case BUTTON_SCROLL_BACK: ui_list_move(&s->list, -ui_wheel_steps(true)); break;
         case BUTTON_SELECT:
             if (!repeat && !s->list.is_static && s->select && s->list.count > 0)
                 s->select(s, s->list.sel);
-            break;
-        case BUTTON_LEFT:
-            if (!repeat) nowplaying_prev();
-            break;
-        case BUTTON_RIGHT:
-            if (!repeat) nowplaying_next();
             break;
         case BUTTON_MENU:
             if (!repeat) {
@@ -314,6 +325,7 @@ void newui_main(void)
         draw_frame(now);
 
         long btn = button_get_w_tmo(animating ? FRAME_TICKS : HZ);
+        btn_data = button_get_data();
 #ifdef SIMULATOR
         if (btn != BUTTON_NONE && getenv("NEWUI_DEBUG_LOG")) {  /* simulator key log */
             FILE *f = fopen(getenv("NEWUI_DEBUG_LOG"), "a");
@@ -359,6 +371,8 @@ void newui_main(void)
             }
             continue;
         }
+        if (nowplaying_skip_key(key, rep, rel))   /* Left / Right */
+            continue;
         if (!rel)
             handle_key(key, rep);
     }

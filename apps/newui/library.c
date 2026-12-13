@@ -36,6 +36,23 @@
 
 static bool rebuild_requested = false;
 
+#ifdef SIMULATOR   /* timings in the simulator's debug log (NEWUI_DEBUG_LOG) */
+static void lib_time(const char *what, long start, int count)
+{
+    const char *path = getenv("NEWUI_DEBUG_LOG");
+    FILE *f = path ? fopen(path, "a") : NULL;
+    if (f) {
+        fprintf(f, "%ld lib %s: %d rows, %ld ms\n", current_tick, what, count,
+                (current_tick - start) * (1000 / HZ));
+        fclose(f);
+    }
+}
+#define LIB_TIME(what, start, count) lib_time(what, start, count)
+#else
+#define LIB_TIME(what, start, count) do { (void)(start); } while (0)
+#endif
+
+static void src_poll(void);
 static int lib_gen = 1;        /* changes whenever the database is rebuilt */
 static bool was_ready = false;
 
@@ -52,6 +69,7 @@ void library_poll(void)
     if (ready && !was_ready)
         lib_gen++;
     was_ready = ready;
+    src_poll();
 }
 
 void library_after_usb(void)
@@ -138,6 +156,8 @@ struct lib_entry {
     int32_t path;            /* file path: offset in the pool, or -1 */
     int16_t disc, track;
     uint8_t flags;
+    int32_t artist;          /* albums: album artist seek; -1 otherwise */
+    int32_t sample;          /* albums: one song's index id; -1 otherwise */
 };
 
 struct lib_list {
@@ -290,6 +310,7 @@ static int query_load(const struct lib_query *q, struct lib_list **out)
                 break;
             e->id = q->songs ? tcs.idx_id : tcs.result_seek;
             e->path = -1;
+            e->artist = e->sample = -1;
             e->disc = e->track = 0;
             if (q->sort == SORT_TRACK) {
                 long d = tagcache_get_numeric(&tcs, tag_discnumber);
@@ -319,10 +340,17 @@ int library_count_artists(void)
     return query_count(&q, NULL);
 }
 
-int library_count_albums(void)
+static int load_albums(struct lib_list **out);
+
+int library_count_albums(void)       /* as many as the Albums list shows */
 {
-    struct lib_query q = { .tag = tag_album };
-    return query_count(&q, NULL);
+    struct lib_list *l;
+    int h = load_albums(&l);
+    if (h < 0)
+        return -1;
+    int n = l->count;
+    list_free(h);
+    return n;
 }
 
 /* ---- list screens ------------------------------------------------------------ */
@@ -406,7 +434,10 @@ static void view_open(struct ui_screen *s, struct lib_view *v, const char *title
         return;
     }
     v->extra = extra;
+    long t0 = current_tick;
     v->handle = q ? query_load(q, &v->list) : -1;
+    if (q)
+        LIB_TIME(title, t0, v->handle >= 0 ? v->list->count : -1);
     if (v->handle < 0) {
         open_failed(s);
         v->list = NULL;
@@ -445,15 +476,137 @@ static bool stale(struct ui_screen *s)
  * (shuffled if Shuffle is on, keeping that song first) and show Now Playing.
  * Database songs are added by file name; playlist songs not in the database
  * are added by their path if the file exists, otherwise skipped. */
-static void play_list(struct lib_list *l, int start, bool shuffle_all)
+/* Big lists are queued a little at a time: looking up each song's file is
+ * slow on the iPod's CPU (Rockbox measures ~10 s per 2,000 songs), so the
+ * first few are added at once and the rest while the music plays. */
+#define QUEUE_SMALL  200   /* lists up to this size are queued whole */
+#define QUEUE_FIRST   20   /* songs queued before playing starts */
+#define QUEUE_LOW     10   /* top up when fewer than this are left */
+#define QUEUE_TOPUP   20   /* songs added per top-up */
+
+static struct {
+    int handle;            /* core_alloc'd int32_t ids, in play order */
+    int count, next;       /* songs in the source, next one to queue */
+    int rot;               /* list row of the first song, or -1 if shuffled */
+    int gen;               /* lib_gen when made */
+} src = { .handle = -1 };
+
+static void src_free(void)
+{
+    if (src.handle > 0)
+        core_free(src.handle);
+    src.handle = -1;
+}
+
+/* Queue up to n more songs from the source. Returns how many were added. */
+static int src_add(int n)
 {
     struct playlist_insert_context ctx;
-    int first = 0, added = 0;
+    int added = 0, max = playlist_get_current()->max_playlist_size;
 
+    if (src.handle < 0 || src.next >= src.count || playlist_amount() >= max)
+        return 0;
+    if (!library_ready() || !tagcache_search(&tcs, tag_filename))
+        return 0;
+    if (playlist_insert_context_create(NULL, &ctx, PLAYLIST_INSERT_LAST, false, false) >= 0) {
+        while (added < n && src.next < src.count && playlist_amount() < max) {
+            int32_t id = ((int32_t *)core_get_data(src.handle))[src.next++];
+            if (!tagcache_retrieve(&tcs, id, tag_filename, tbuf, sizeof tbuf))
+                continue;
+            if (playlist_insert_context_add(&ctx, tbuf) < 0)
+                break;
+            added++;
+        }
+    }
+    playlist_insert_context_release(&ctx);   /* also after a failed create */
+    tagcache_search_finish(&tcs);
+    return added;
+}
+
+/* Called from library_poll(): keep a few songs queued ahead. */
+static void src_poll(void)
+{
+    if (src.handle < 0)
+        return;
+    if (src.gen != lib_gen) {                   /* database rebuilt: ids are old */
+        src_free();
+        return;
+    }
+    if (src.next < src.count && (audio_status() & AUDIO_STATUS_PLAY) &&
+        playlist_amount() - playlist_get_display_index() < QUEUE_LOW)
+        src_add(QUEUE_TOPUP);
+}
+
+bool library_queue_position(int *pos, int *total)
+{
+    if (src.handle < 0 || src.gen != lib_gen)
+        return false;
+    int i = playlist_get_display_index() - 1;
+    *total = src.count;
+    *pos = (src.rot >= 0 ? (i + src.rot) % src.count : i) + 1;
+    return true;
+}
+
+static void shuffle_ids(int32_t *ids, int from, int n)
+{
+    for (int i = n - 1; i > from; i--) {
+        int j = from + rand() % (i - from + 1);
+        int32_t t = ids[i]; ids[i] = ids[j]; ids[j] = t;
+    }
+}
+
+/* Replace the play queue with the songs of a list, start at row 'start'
+ * (shuffled if Shuffle is on, keeping that song first) and show Now Playing.
+ * Database songs are added by file name; playlist songs not in the database
+ * are added by their path if the file exists, otherwise skipped. */
+static void play_list(struct lib_list *l, int start, bool shuffle_all)
+{
+    bool shuffle = shuffle_all || global_settings.playlist_shuffle;
+    bool by_path = false;
+    long t0 = current_tick;
+
+    src_free();
+    for (int i = 0; i < l->count && !by_path; i++)
+        by_path = l->e[i].id < 0;
     if (playlist_create(NULL, NULL) < 0) {
         ui_message("Can't start playing");
         return;
     }
+    srand(current_tick);
+
+    if (l->count > QUEUE_SMALL && !by_path) {
+        /* big list: make a source in play order and queue the first few */
+        src.handle = core_alloc(l->count * sizeof(int32_t));
+        if (src.handle < 0) {
+            ui_message("Not enough memory");
+            return;
+        }
+        int32_t *ids = core_get_data(src.handle);
+        int first = shuffle_all ? 0 : start;
+        for (int i = 0; i < l->count; i++)
+            ids[i] = l->e[(first + i) % l->count].id;
+        if (shuffle)
+            shuffle_ids(ids, shuffle_all ? 0 : 1, l->count);
+        src.count = l->count;
+        src.next = 0;
+        src.rot = shuffle ? -1 : first;
+        src.gen = lib_gen;
+        int added = src_add(QUEUE_FIRST);
+        LIB_TIME("play (first songs)", t0, added);
+        if (added == 0) {
+            src_free();
+            ui_message("No songs to play");
+            return;
+        }
+        nowplaying_set_shuffled(shuffle_all);
+        playlist_start(0, 0, 0);
+        ui_push(nowplaying_screen, 0);
+        return;
+    }
+
+    /* small list or a playlist: queue it whole */
+    struct playlist_insert_context ctx;
+    int first = 0, added = 0;
     if (playlist_insert_context_create(NULL, &ctx, PLAYLIST_INSERT_LAST, false, false) < 0) {
         playlist_insert_context_release(&ctx);   /* gives back the lock */
         ui_message("Can't start playing");
@@ -480,6 +633,7 @@ static void play_list(struct lib_list *l, int start, bool shuffle_all)
         tagcache_search_finish(&tcs);
     playlist_insert_context_release(&ctx);
 
+    LIB_TIME("play (whole list)", t0, added);
     if (added == 0) {
         ui_message("No songs to play");
         return;
@@ -599,19 +753,143 @@ void library_artists(struct ui_screen *s, int arg)
     view_open(s, view_new(V_ARTISTS), "Artists", &q, 0, artists_select);
 }
 
+/* All albums, one row per album + album artist, so two "Greatest Hits" by
+ * different artists stay apart (shown as "Greatest Hits (Artist)").
+ * Walks every song once; rows are made when the album or artist changes. */
+static int cmp_album(const void *a, const void *b)
+{
+    const struct lib_entry *x = a, *y = b;
+    int c = cmp_name(a, b);
+    if (c) return c;
+    return x->artist < y->artist ? -1 : x->artist > y->artist;
+}
+
+static int load_albums(struct lib_list **out)
+{
+    /* Songs come one per song only for non-unique tags such as the title;
+     * each song's album and album artist are read from its index entry. */
+    static char abuf[TAG_MAXLEN + 32];
+    struct lib_query q = { .tag = tag_title, .songs = true };
+    int n = 0, bytes = 0;
+    long last_album = -2, last_artist = -2;
+
+    if (!library_ready() || !query_start(&q))
+        return -1;
+    while (tagcache_get_next(&tcs, tbuf, sizeof tbuf)) {
+        long al = tagcache_get_tag_seek(&tcs, tag_album);
+        long ar = tagcache_get_tag_seek(&tcs, tag_virt_canonicalartist);
+        if (al != last_album || ar != last_artist) {
+            n++;
+            if (tagcache_retrieve(&tcs, tcs.idx_id, tag_album, abuf, sizeof abuf))
+                bytes += strlen(abuf);
+            bytes += 16;                         /* "Unknown Album" etc. */
+            last_album = al;
+            last_artist = ar;
+        }
+    }
+    tagcache_search_finish(&tcs);
+
+    struct lib_list *l;
+    int h = list_alloc(n + 8, bytes + 2048, &l);    /* room for artist names */
+    if (h < 0)
+        return -1;
+    last_album = last_artist = -2;
+    if (query_start(&q)) {
+        while (l->count < l->cap && tagcache_get_next(&tcs, tbuf, sizeof tbuf)) {
+            long al = tagcache_get_tag_seek(&tcs, tag_album);
+            long ar = tagcache_get_tag_seek(&tcs, tag_virt_canonicalartist);
+            if (al == last_album && ar == last_artist)
+                continue;
+            last_album = al;
+            last_artist = ar;
+            if (!tagcache_retrieve(&tcs, tcs.idx_id, tag_album, abuf, sizeof abuf))
+                continue;
+            struct lib_entry *e = &l->e[l->count];
+            const char *name = abuf;
+            e->flags = 0;
+            if (!strcmp(name, UNTAGGED)) {
+                name = unknown_name(tag_album);
+                e->flags |= F_UNKNOWN;
+            }
+            e->name = pool_add(l, name, strlen(name));
+            if (e->name < 0)
+                break;
+            e->id = al;
+            e->artist = ar;
+            e->sample = tcs.idx_id;
+            e->path = -1;
+            e->disc = e->track = 0;
+            l->count++;
+        }
+        tagcache_search_finish(&tcs);
+    }
+
+    /* sort, then drop repeats of the same album + artist */
+    sort_list = l;
+    qsort(l->e, l->count, sizeof l->e[0], cmp_album);
+    int m = 0;
+    for (int i = 0; i < l->count; i++)
+        if (m == 0 || l->e[i].id != l->e[m - 1].id || l->e[i].artist != l->e[m - 1].artist)
+            l->e[m++] = l->e[i];
+    l->count = m;
+
+    /* same name, different artists: add the artist to the name */
+    if (tagcache_search(&tcs, tag_title)) {
+        for (int i = 0; i < l->count; i++) {
+            bool dup = (i > 0 && l->e[i].id == l->e[i - 1].id) ||
+                       (i + 1 < l->count && l->e[i].id == l->e[i + 1].id);
+            if (!dup || !tagcache_retrieve(&tcs, l->e[i].sample,
+                                           tag_virt_canonicalartist, tbuf, sizeof tbuf))
+                continue;
+            char label[TAG_MAXLEN + 32];
+            const char *artist = strcmp(tbuf, UNTAGGED) ? tbuf : "Unknown Artist";
+            const char *album = POOL(l) + l->e[i].name;
+            size_t al = strlen(album), arl = strlen(artist);
+            if (al + arl + 4 > sizeof label)
+                continue;
+            memcpy(label, album, al);
+            memcpy(label + al, " (", 2);
+            memcpy(label + al + 2, artist, arl);
+            strcpy(label + al + 2 + arl, ")");
+            int off = pool_add(l, label, strlen(label));
+            if (off >= 0)
+                l->e[i].name = off;
+        }
+        tagcache_search_finish(&tcs);
+    }
+    *out = l;
+    return h;
+}
+
 static void albums_select(struct ui_screen *s, int i)
 {
     if (stale(s))
         return;
     struct lib_view *v = s->ctx;
-    push_songs(entry_name(v, i), 1, tag_album, v->list->e[i].id, 0, 0, SORT_TRACK);
+    const struct lib_entry *e = &v->list->e[i];
+    if (e->artist >= 0)
+        push_songs(entry_name(v, i), 2, tag_album, e->id,
+                   tag_virt_canonicalartist, e->artist, SORT_TRACK);
+    else
+        push_songs(entry_name(v, i), 1, tag_album, e->id, 0, 0, SORT_TRACK);
 }
 
 void library_albums(struct ui_screen *s, int arg)
 {
     (void)arg;
-    struct lib_query q = { .tag = tag_album, .sort = SORT_NAME };
-    view_open(s, view_new(V_ALBUMS), "Albums", &q, 0, albums_select);
+    struct lib_view *v = view_new(V_ALBUMS);
+    view_open(s, v, "Albums", NULL, 0, albums_select);   /* sets up the screen */
+    if (!v)
+        return;
+    long t0 = current_tick;
+    v->handle = load_albums(&v->list);
+    LIB_TIME("Albums", t0, v->handle >= 0 ? v->list->count : -1);
+    if (v->handle < 0) {
+        v->list = NULL;
+        return;                       /* open_failed() already set the text */
+    }
+    s->list.count = v->list->count;
+    s->list.empty = "No music";
 }
 
 void library_all_songs(struct ui_screen *s, int arg)
@@ -675,6 +953,7 @@ static int scan_playlists(struct lib_list *l, int *bytes)
                     break;
                 e->id = -1;
                 e->flags = 0;
+                e->artist = e->sample = -1;
                 e->disc = e->track = 0;
                 l->count++;
             }
@@ -788,6 +1067,7 @@ static int load_playlist(const char *m3u_path, struct lib_list **out)
         e->id = (int32_t)path_hash(path);
         e->flags = F_UNKNOWN;                 /* "not found in the database yet" */
         e->name = -1;
+        e->artist = e->sample = -1;
         e->disc = e->track = 0;
         l->count++;
     }
