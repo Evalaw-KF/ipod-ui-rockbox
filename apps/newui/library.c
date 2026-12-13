@@ -547,6 +547,46 @@ bool library_queue_position(int *pos, int *total)
     return true;
 }
 
+/* Boot: bring back the queue and song that were playing when the iPod was
+ * switched off, PAUSED at the saved position. Uses Rockbox's own resume data
+ * (global_status.resume_* and the playlist control file, which holds file
+ * paths, so the database isn't needed). Silent on any failure: nothing plays.
+ * After a restart the id array of a big list is gone, so only the songs that
+ * were already queued remain; src is empty, which makes src_poll() a no-op and
+ * library_queue_position() fall back to the playlist's own index and amount. */
+bool library_resume(void)
+{
+    src_free();
+    if (global_status.resume_index < 0 || !file_exists(PLAYLIST_CONTROL_FILE))
+        return false;
+    if (playlist_resume() < 0) {
+        playlist_update_resume_info(NULL);       /* unusable: don't retry every boot */
+        return false;
+    }
+
+    /* find the saved song (its position may have moved: match by name crc) */
+    struct playlist_info *pl = playlist_get_current();
+    int amount = playlist_amount(), index = -1;
+    for (int i = 0; i < amount && index < 0; i++) {
+        int k = (global_status.resume_index + i) % amount;
+        if (playlist_get_filename_crc32(pl, k) == global_status.resume_crc32)
+            index = k;
+    }
+    struct playlist_track_info info;
+    if (index < 0 || playlist_get_track_info(pl, index, &info) < 0 ||
+        !file_exists(info.filename)) {
+        playlist_update_resume_info(NULL);       /* song is gone: start clean */
+        return false;
+    }
+
+    /* Start at the saved place, then pause at once. The pause is handled by
+     * the audio thread as soon as playback has been set up, before the codec
+     * has decoded enough for the PCM buffer to start, so nothing is heard. */
+    playlist_start(index, global_status.resume_elapsed, global_status.resume_offset);
+    audio_pause();
+    return true;
+}
+
 static void shuffle_ids(int32_t *ids, int from, int n)
 {
     for (int i = n - 1; i > from; i--) {

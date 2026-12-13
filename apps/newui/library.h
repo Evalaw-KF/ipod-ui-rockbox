@@ -25,6 +25,8 @@ int library_count_songs(void);
 int library_count_artists(void);
 int library_count_albums(void);
 
+/* Boot: restore the last queue and song, paused. False if nothing to resume. */
+bool library_resume(void);
 void library_shuffle_songs(void);
 void library_after_usb(void);
 /* While a big list plays: the song's position in the whole list. */

@@ -18,6 +18,7 @@
 #include "audio.h"
 #include "misc.h"
 #include "settings.h"
+#include "playlist.h"
 #include "viewport.h"
 #include "screen_access.h"
 #include "gfx.h"
@@ -165,6 +166,15 @@ static void check_battery(void)
         ui_message("Battery low");
     } else if (warned && (level >= 15 || charging))
         warned = false;
+}
+
+/* Rockbox saves the resume position when a song changes and on power-off,
+ * but not on pause: keep it current, and flush it to disk, when pausing. */
+static void save_position(void)
+{
+    struct mp3entry *id3 = audio_current_track();
+    if (id3 && playlist_update_resume_info(id3) == 0)
+        settings_save();
 }
 
 /* ---- drawing --------------------------------------------------------- */
@@ -340,11 +350,32 @@ void newui_main(void)
 
     usb_screen_draw_override = draw_connected;
     ui_push(menus_main, 0);
+    draw_frame(current_tick);        /* show the menu before the (slower) resume */
+    bool resumed = library_resume(); /* last song comes back paused, if any */
+    long boot_tick = current_tick;
 
     while (true) {
         library_poll();
         check_battery();
         battlog_poll();
+#ifdef SIMULATOR
+        if (boot_tick && TIME_AFTER(current_tick, boot_tick + 3 * HZ)) {
+            if (getenv("NEWUI_DEBUG_LOG")) {           /* resume check */
+                FILE *f = fopen(getenv("NEWUI_DEBUG_LOG"), "a");
+                if (f) {
+                    struct mp3entry *id3 = audio_current_track();
+                    fprintf(f, "%ld resume=%d audio_status=%x song=%s elapsed=%lu saved_elapsed=%lu\n",
+                            current_tick, resumed, audio_status(),
+                            id3 && id3->title ? id3->title : "-",
+                            id3 ? id3->elapsed : 0, (unsigned long)global_status.resume_elapsed);
+                    fclose(f);
+                }
+            }
+            boot_tick = 0;
+        }
+#else
+        (void)resumed; (void)boot_tick;
+#endif
         long now = current_tick;
         animating = step((int)(now - last), now);
         last = now;
@@ -393,7 +424,10 @@ void newui_main(void)
                 play_down = false;
                 int st = audio_status();
                 if (st & AUDIO_STATUS_PAUSE)     audio_resume();
-                else if (st & AUDIO_STATUS_PLAY) audio_pause();
+                else if (st & AUDIO_STATUS_PLAY) {
+                    audio_pause();
+                    save_position();
+                }
             }
             continue;
         }
