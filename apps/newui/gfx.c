@@ -148,10 +148,16 @@ static const struct ui_glyph *glyph(ucschar_t cp)
     }
     if (cp >= 32 && cp <= 126 && ui_font_ascii[cp - 32].width)
         return &ui_font_ascii[cp - 32];
-    for (int i = 0; i < ui_font_extra_count; i++)
-        if (ui_font_extra[i].codepoint == cp)
-            return &ui_font_extra[i].glyph;
-    return &ui_font_ascii['?' - 32];     /* not in the font yet (stage 7) */
+    if (cp >= UI_FONT_LATIN_FIRST && cp <= UI_FONT_LATIN_LAST) {
+        const struct ui_glyph *g = &ui_font_latin[cp - UI_FONT_LATIN_FIRST];
+        if (g->width)
+            return g;
+    } else {
+        for (int i = 0; i < ui_font_extra_count; i++)
+            if (ui_font_extra[i].codepoint == cp)
+                return &ui_font_extra[i].glyph;
+    }
+    return &ui_font_ascii['?' - 32];     /* not in the font (non-Latin script) */
 }
 
 static inline int advance(const struct ui_glyph *g, bool bold)
@@ -177,9 +183,9 @@ static void draw_glyph(int x, int y, const struct ui_glyph *g, int c, bool bold)
         unsigned bits = g->rows[j];
         for (int i = 0; bits; i++, bits >>= 1)
             if (bits & 1) {
-                gfx_pixel(x + i, y + j, c);
+                gfx_pixel(x + i, y - UI_FONT_TOP + j, c);
                 if (bold)
-                    gfx_pixel(x + i + 1, y + j, c);
+                    gfx_pixel(x + i + 1, y - UI_FONT_TOP + j, c);
             }
     }
 }
@@ -281,7 +287,8 @@ void gfx_text_marquee(int x, int y, const char *s, int max_w, int c, bool bold, 
     long cycle = pause + (long)travel * HZ / speed;
     long t = ticks % cycle;
     int off = t > pause ? (int)((t - pause) * speed / HZ) : 0;
-    gfx_push_clip(x, y - 1, max_w, UI_FONT_ROWS + 2);
+    /* Same bottom edge as before (y + 10); two more rows above for accents. */
+    gfx_push_clip(x, y - UI_FONT_TOP - 1, max_w, UI_FONT_ROWS + 2);
     gfx_text(x - off, y, s, c, bold);
     gfx_text(x - off + travel, y, s, c, bold);
     gfx_pop_clip();
