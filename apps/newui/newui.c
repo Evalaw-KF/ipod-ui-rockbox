@@ -172,7 +172,13 @@ static void draw_header(const char *title)
 {
     gfx_rect(0, 0, UI_W, UI_HEADER_H, C_WHITE);
     /* as the mockup: fit to W - 50, then centre what is drawn */
-    int max_w = UI_W - 50, tw = gfx_text_fit_width(title, max_w, true);
+    int max_w = UI_W - 50;
+#if CONFIG_CHARGING >= CHARGING_MONITOR
+    bool charging = charging_state();
+    if (charging)
+        max_w = 100;    /* centred: right edge <= 130, clear of the bolt at 132 */
+#endif
+    int tw = gfx_text_fit_width(title, max_w, true);
     gfx_text_fit((UI_W - tw) / 2, 5, title, max_w, C_BLACK, true);
     if (button_hold())
         gfx_icon(7, 6, &ICON_LOCK, C_BLACK);
@@ -181,6 +187,10 @@ static void draw_header(const char *title)
         if (st & AUDIO_STATUS_PLAY)
             gfx_icon(8, 6, (st & AUDIO_STATUS_PAUSE) ? &ICON_PAUSE : &ICON_PLAY, C_BLACK);
     }
+#if CONFIG_CHARGING >= CHARGING_MONITOR
+    if (charging)
+        gfx_icon(UI_W - 28, 6, &ICON_BOLT, C_BLACK);   /* x 132..136, battery at 139 */
+#endif
     gfx_battery(UI_W - 21, 6, battery_level());
     gfx_rect(0, UI_HEADER_H, UI_W, 1, C_LIGHT);
 }

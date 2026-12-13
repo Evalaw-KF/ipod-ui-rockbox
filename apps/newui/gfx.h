@@ -19,7 +19,7 @@ enum ui_colour { C_WHITE = 0, C_LIGHT = 1, C_DARK = 2, C_BLACK = 3 };
 
 /* An icon is an array of strings, '#' = ink (same format as the mockup). */
 struct ui_icon { int w, h; const char *const *rows; };
-extern const struct ui_icon ICON_PLAY, ICON_PAUSE, ICON_LOCK, ICON_CHEV;
+extern const struct ui_icon ICON_PLAY, ICON_PAUSE, ICON_LOCK, ICON_BOLT, ICON_CHEV;
 
 /* Text that scrolls when it doesn't fit: ticks < 0 means draw with "…". */
 void gfx_text_marquee(int x, int y, const char *utf8, int max_w, int c, bool bold, long ticks);

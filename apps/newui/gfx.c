@@ -130,11 +130,13 @@ void gfx_battery(int x, int y, int percent)
 static const char *const play_rows[]  = { "#...", "##..", "###.", "####", "###.", "##..", "#..." };
 static const char *const pause_rows[] = { "##.##", "##.##", "##.##", "##.##", "##.##", "##.##", "##.##" };
 static const char *const lock_rows[]  = { ".###.", "#...#", "#...#", "#####", "##.##", "##.##", "#####" };
+static const char *const bolt_rows[]  = { "...##", "..##.", ".##..", "#####", "..##.", ".##..", "##..." };
 static const char *const chev_rows[]  = { "#..", ".#.", "..#", ".#.", "#.." };
 
 const struct ui_icon ICON_PLAY  = { 4, 7, play_rows };
 const struct ui_icon ICON_PAUSE = { 5, 7, pause_rows };
 const struct ui_icon ICON_LOCK  = { 5, 7, lock_rows };
+const struct ui_icon ICON_BOLT  = { 5, 7, bolt_rows };
 const struct ui_icon ICON_CHEV  = { 3, 5, chev_rows };
 
 /* ---- text ------------------------------------------------------------ */

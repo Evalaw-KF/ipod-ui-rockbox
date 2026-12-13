@@ -7,6 +7,8 @@
 #include "config.h"
 #include "kernel.h"
 #include "audio.h"
+#include "powermgmt.h"
+#include "power.h"
 #include "backlight.h"
 #include "settings.h"
 #include "playlist.h"
@@ -119,7 +121,7 @@ static void music_or_updating(struct ui_screen *s, int arg)
 
 /* ---- About ------------------------------------------------------------ */
 
-static const char *const about_labels[] = { "Songs", "Artists", "Albums", "Capacity", "Available", "Version" };
+static const char *const about_labels[] = { "Battery", "Charger", "Songs", "Artists", "Albums", "Capacity", "Available", "Version" };
 static int about_counts[3];
 
 /* KiB -> "119.1 GB" (or MB for small sizes) */
@@ -133,22 +135,45 @@ static void format_size(char *buf, size_t n, unsigned long long kib)
         snprintf(buf, n, "%u MB", (unsigned)(mb10 / 10));
 }
 
+/* "87%  4.05 V" and the charger state: read on every draw so they stay live. */
+static const char *battery_text(char *buf, size_t n)
+{
+    int cv = (battery_voltage() + 5) / 10;     /* centivolts, rounded */
+    snprintf(buf, n, "%d%%  %d.%02d V", battery_level(), cv / 100, cv % 100);
+    return buf;
+}
+
+static const char *charger_text(void)
+{
+#if CONFIG_CHARGING >= CHARGING_MONITOR
+    if (charging_state())
+        return "Charging";
+    if (charger_inserted())
+        return "Charged";
+#endif
+    return "Not connected";
+}
+
 static const char *about_detail(struct ui_screen *s, int i, char *buf, size_t n)
 {
     (void)s;
     sector_t size = 0, free = 0;
     switch (i) {
-        case 0: case 1: case 2:
-            if (about_counts[i] < 0)
+        case 0:
+            return battery_text(buf, n);
+        case 1:
+            return charger_text();
+        case 2: case 3: case 4:
+            if (about_counts[i - 2] < 0)
                 return "-";
-            snprintf(buf, n, "%d", about_counts[i]);
-            return buf;
-        case 3:
-        case 4:
-            volume_size(IF_MV(0,) &size, &free);
-            format_size(buf, n, i == 3 ? size : free);
+            snprintf(buf, n, "%d", about_counts[i - 2]);
             return buf;
         case 5:
+        case 6:
+            volume_size(IF_MV(0,) &size, &free);
+            format_size(buf, n, i == 5 ? size : free);
+            return buf;
+        case 7:
             return "0.1";
     }
     return "";
@@ -167,7 +192,7 @@ static void menus_about(struct ui_screen *s, int arg)
     about_counts[0] = library_count_songs();
     about_counts[1] = library_count_artists();
     about_counts[2] = library_count_albums();
-    ui_list_init(&s->list, 6);
+    ui_list_init(&s->list, 8);
     s->list.is_static = true;
     s->list.label = about_label;
     s->list.detail = about_detail;
