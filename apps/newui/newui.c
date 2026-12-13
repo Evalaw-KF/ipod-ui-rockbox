@@ -1,10 +1,12 @@
-/* newui: entry point and main loop.
+/* newui: entry point, main loop, screen stack and slide transitions.
  *
- * Stage 1 (skeleton): we own the screen and the buttons. Draws the header
- * and the main menu in the approved design; the wheel moves the selection,
- * Select shows a placeholder message, Menu goes back, holding Play powers off.
- * Later stages replace the placeholder with real screens.
+ * Screens live in a fixed stack. Pushing a screen slides it in from the
+ * right; Menu pops it and slides the previous one back in from the left
+ * (160 ms, ease-out). The header never slides: its title changes at once.
+ * While anything animates the loop redraws about 50 times a second;
+ * otherwise it sleeps until a key or a 1 s status refresh.
  */
+#include <string.h>
 #include "config.h"
 #include "kernel.h"
 #include "button.h"
@@ -16,25 +18,91 @@
 #include "viewport.h"
 #include "screen_access.h"
 #include "gfx.h"
+#include "ui.h"
 #include "newui.h"
 
-#define POWEROFF_HOLD (2 * HZ)       /* hold Play this long to switch off */
+#define MAX_DEPTH      8
+#define SLIDE_TICKS    (HZ * 16 / 100)    /* 160 ms */
+#define MESSAGE_TICKS  (HZ * 14 / 10)     /* 1.4 s  */
+#define POWEROFF_HOLD  (2 * HZ)           /* hold Play to switch off */
+#define FRAME_TICKS    2                  /* ~50 fps while animating */
 
-static const char *const main_items[] = { "Music", "Now Playing", "Shuffle Songs", "Settings" };
-static const bool main_chevron[]      = { true,    true,          false,           true };
-#define MAIN_COUNT 4
+static struct ui_screen stack[MAX_DEPTH];
+static int depth = 0;
 
-static int  sel = 0;
-static long message_until = 0;       /* tick until which the placeholder shows */
+/* slide transition: 'leaving' is the screen sliding out */
+static struct {
+    bool active;
+    int dir;                  /* +1 push, -1 pop */
+    long start;
+    struct ui_screen *leaving;
+    struct ui_screen popped;  /* copy of a popped screen while it slides out */
+} slide;
+
 static const char *message = NULL;
+static bool message_lock = false;  /* show the lock icon (Hold) */
+static long message_until = 0;
+static bool motion = true;    /* later: a setting, and off if too slow */
+
+bool ui_motion(void) { return motion; }
+void ui_redraw(void) { }      /* every loop pass redraws; kept for clarity */
+
+static struct ui_screen *top(void) { return &stack[depth - 1]; }
+
+void ui_message(const char *text)
+{
+    message = text;
+    message_lock = false;
+    message_until = current_tick + MESSAGE_TICKS;
+}
+
+static void hold_message(void)
+{
+    ui_message("Hold is on");
+    message_lock = true;
+}
+
+void ui_push(ui_screen_init init, int arg)
+{
+    if (depth >= MAX_DEPTH)
+        return;
+    struct ui_screen *s = &stack[depth];
+    memset(s, 0, sizeof *s);
+    s->arg = arg;
+    init(s, arg);
+    if (depth > 0 && motion) {
+        slide.active = true;
+        slide.dir = +1;
+        slide.start = current_tick;
+        slide.leaving = &stack[depth - 1];
+    }
+    depth++;
+}
+
+void ui_pop(void)
+{
+    if (depth <= 1)
+        return;
+    depth--;
+    if (motion) {
+        slide.popped = stack[depth];          /* keep it drawable while it leaves */
+        slide.active = true;
+        slide.dir = -1;
+        slide.start = current_tick;
+        slide.leaving = &slide.popped;
+    }
+}
 
 /* ---- drawing --------------------------------------------------------- */
 
 static void draw_header(const char *title)
 {
     gfx_rect(0, 0, UI_W, UI_HEADER_H, C_WHITE);
-    gfx_text_centred(5, title, C_BLACK, true);
-
+    int tw = gfx_text_width(title, true), max_w = UI_W - 50;
+    if (tw <= max_w)
+        gfx_text((UI_W - tw) / 2, 5, title, C_BLACK, true);
+    else
+        gfx_text_fit(25, 5, title, max_w, C_BLACK, true);
     if (button_hold())
         gfx_icon(7, 6, &ICON_LOCK, C_BLACK);
     else {
@@ -43,58 +111,111 @@ static void draw_header(const char *title)
             gfx_icon(8, 6, (st & AUDIO_STATUS_PAUSE) ? &ICON_PAUSE : &ICON_PLAY, C_BLACK);
     }
     gfx_battery(UI_W - 21, 6, battery_level());
-    gfx_rect(0, UI_HEADER_H, UI_W, 1, C_LIGHT);           /* hairline */
+    gfx_rect(0, UI_HEADER_H, UI_W, 1, C_LIGHT);
 }
 
-static void draw_row(int i, int y, bool selected)
+static void draw_content(struct ui_screen *s, int dx, long now)
 {
-    int text = selected ? C_WHITE : C_BLACK;
-    int soft = selected ? C_WHITE : C_DARK;
-    int right = UI_W - UI_MARGIN;
-    if (main_chevron[i]) {
-        gfx_icon(right - 3, y + 7, &ICON_CHEV, soft);
-        right -= 3 + 6;
-    }
-    gfx_text_fit(UI_MARGIN, y + 5, main_items[i], right - UI_MARGIN, text, false);
+    gfx_set_origin(dx);
+    gfx_push_clip(0, UI_Y0, UI_W, UI_H - UI_Y0);
+    if (s->draw)
+        s->draw(s, now);
+    else
+        ui_list_draw(s, &s->list, now);
+    gfx_pop_clip();
+    gfx_set_origin(0);
 }
 
-static void draw_message_box(const char *text)
+static void draw_message_box(const char *text, bool lock)
 {
     int bw = gfx_text_width(text, false) + 24, bh = 38;
     if (bw < 84) bw = 84;
     int x = (UI_W - bw) / 2, y = UI_Y0 + (UI_H - UI_Y0 - bh) / 2;
     gfx_rrect(x - 1, y - 1, bw + 2, bh + 2, C_WHITE, 2);
     gfx_rrect(x, y, bw, bh, C_BLACK, 2);
-    gfx_text_centred(y + 15, text, C_WHITE, false);
+    if (lock) {
+        gfx_icon((UI_W - ICON_LOCK.w) / 2, y + 7, &ICON_LOCK, C_WHITE);
+        gfx_text_centred(y + 21, text, C_WHITE, false);
+    } else
+        gfx_text_centred(y + 15, text, C_WHITE, false);
 }
 
-static void draw(void)
+static void draw_frame(long now)
 {
     gfx_clear();
-    draw_header("iPod");
-    for (int i = 0; i < MAIN_COUNT; i++) {
-        int y = UI_Y0 + i * UI_ROW;
-        if (i == sel)
-            gfx_rect(0, y, UI_W, UI_ROW, C_BLACK);         /* inverted bar */
-        draw_row(i, y, i == sel);
-    }
-    if (message && TIME_BEFORE(current_tick, message_until))
-        draw_message_box(message);
+    draw_header(top()->title);
+    if (slide.active) {
+        long t = now - slide.start;
+        /* ease-out cubic: e = 1 - (1 - k)^3, k = t / SLIDE_TICKS */
+        long inv = SLIDE_TICKS - t;
+        int off = UI_W - (int)(UI_W * inv * inv * inv / ((long)SLIDE_TICKS * SLIDE_TICKS * SLIDE_TICKS));
+        if (slide.dir > 0) {
+            draw_content(slide.leaving, -off, now);
+            draw_content(top(), UI_W - off, now);
+        } else {
+            draw_content(top(), off - UI_W, now);
+            draw_content(slide.leaving, off, now);
+        }
+    } else
+        draw_content(top(), 0, now);
+
+    if (message && TIME_BEFORE(now, message_until))
+        draw_message_box(message, message_lock);
+    else
+        message = NULL;
     gfx_update();
+}
+
+/* Advance animations by 'ticks'. Returns true if another frame is needed soon. */
+static bool step(int ticks, long now)
+{
+    bool more = false;
+    if (slide.active) {
+        if (now - slide.start >= SLIDE_TICKS)
+            slide.active = false;
+        else
+            more = true;
+    }
+    struct ui_screen *s = top();
+    if (s->draw) {
+        if (s->animating && s->animating(s))
+            more = true;
+    } else if (ui_list_step(&s->list, ticks, motion))
+        more = true;
+    if (message)
+        more = true;          /* so it disappears on time */
+    return more;
 }
 
 /* ---- input ----------------------------------------------------------- */
 
-static void show_message(const char *text)
+static void handle_key(long key, bool repeat)
 {
-    message = text;
-    message_until = current_tick + 3 * HZ / 2;
+    struct ui_screen *s = top();
+    if (s->key && s->key(s, key, repeat))
+        return;
+    switch (key) {
+        case BUTTON_SCROLL_FWD:  ui_list_move(&s->list, +1); break;
+        case BUTTON_SCROLL_BACK: ui_list_move(&s->list, -1); break;
+        case BUTTON_SELECT:
+            if (!repeat && !s->list.is_static && s->select && s->list.count > 0)
+                s->select(s, s->list.sel);
+            break;
+        case BUTTON_MENU:
+            if (!repeat) {
+                if (message) message = NULL;
+                else ui_pop();
+            }
+            break;
+        default:
+            break;
+    }
 }
 
 void newui_main(void)
 {
-    long play_down_tick = 0;
-    bool play_down = false;
+    long play_down_tick = 0, last = current_tick;
+    bool play_down = false, animating = false;
 
     /* Take the whole screen: no Rockbox status bar or theme. */
     FOR_NB_SCREENS(i)
@@ -104,11 +225,15 @@ void newui_main(void)
     global_settings.bl_filter_first_keypress = true;
     set_backlight_filter_keypress(true);
 
-    while (true) {
-        draw();
-        /* Wake at least once a second to refresh battery, hold and play state. */
-        long btn = button_get_w_tmo(HZ);
+    ui_push(menus_main, 0);
 
+    while (true) {
+        long now = current_tick;
+        animating = step((int)(now - last), now);
+        last = now;
+        draw_frame(now);
+
+        long btn = button_get_w_tmo(animating ? FRAME_TICKS : HZ);
         if (btn == BUTTON_NONE)
             continue;
 
@@ -117,9 +242,9 @@ void newui_main(void)
             continue;
         }
 
-        if (button_hold()) {             /* Hold switch on: show the message, ignore keys */
+        if (button_hold()) {             /* Hold switch on: say so, ignore keys */
             if (!(btn & BUTTON_REL))
-                show_message("Hold is on");
+                hold_message();
             continue;
         }
 
@@ -140,25 +265,7 @@ void newui_main(void)
             }
             continue;
         }
-        if (rel)
-            continue;
-
-        switch (key) {
-            case BUTTON_SCROLL_FWD:
-                if (sel < MAIN_COUNT - 1) sel++;
-                break;
-            case BUTTON_SCROLL_BACK:
-                if (sel > 0) sel--;
-                break;
-            case BUTTON_SELECT:
-                if (!rep)
-                    show_message("Coming in stage 2");
-                break;
-            case BUTTON_MENU:
-                message = NULL;
-                break;
-            default:
-                break;
-        }
+        if (!rel)
+            handle_key(key, rep);
     }
 }

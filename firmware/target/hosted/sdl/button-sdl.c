@@ -70,6 +70,10 @@ int remote_type(void)
 #endif
 
 static int btn = 0;    /* Hopefully keeps track of currently pressed keys... */
+/* ipod-ui: a key tapped faster than the button tick is held for a few reads,
+ * because button.c only accepts a state it sees twice in a row. */
+static int btn_tapped = 0;
+static int btn_tap_reads = 0;
 
 #ifdef SIMULATOR
 #include "strlcat.h"
@@ -651,7 +655,11 @@ static void button_event(int key, bool pressed)
 
     /* Update global button press state */
     if (pressed)
+    {
         btn |= new_btn;
+        btn_tapped |= new_btn;   /* so a very quick tap is not lost between ticks */
+        btn_tap_reads = 3;
+    }
     else
         btn &= ~new_btn;
 }
@@ -684,8 +692,12 @@ int button_read_device(void)
         return BUTTON_NONE;
     else
 #endif
-
-    return btn;
+    {
+        int seen = btn | btn_tapped;
+        if (btn_tap_reads > 0 && --btn_tap_reads == 0)
+            btn_tapped = 0;
+        return seen;
+    }
 }
 
 void button_init_device(void)

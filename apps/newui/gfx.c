@@ -1,6 +1,7 @@
 /* newui drawing layer. See gfx.h. */
 #include "config.h"
 #include "lcd.h"
+#include "kernel.h"
 #include "rbunicode.h"
 #include "gfx.h"
 #include "font_ui.h"
@@ -24,6 +25,9 @@ struct clip { int x0, y0, x1, y1; };          /* x1/y1 exclusive */
 #define CLIP_DEPTH 6
 static struct clip clips[CLIP_DEPTH] = { { 0, 0, UI_W, UI_H } };
 static int clip_top = 0;
+static int origin_x = 0;                       /* horizontal shift for slides */
+
+void gfx_set_origin(int dx) { origin_x = dx; }
 
 static inline int imax(int a, int b) { return a > b ? a : b; }
 static inline int imin(int a, int b) { return a < b ? a : b; }
@@ -34,6 +38,7 @@ void gfx_push_clip(int x, int y, int w, int h)
     if (clip_top + 1 >= CLIP_DEPTH)
         return;
     struct clip *n = &clips[++clip_top];
+    x += origin_x;
     n->x0 = imax(c->x0, x);       n->y0 = imax(c->y0, y);
     n->x1 = imin(c->x1, x + w);   n->y1 = imin(c->y1, y + h);
     if (n->x1 < n->x0) n->x1 = n->x0;
@@ -53,6 +58,7 @@ void gfx_clear(void)
     lcd_set_viewport(NULL);
     lcd_set_drawmode(DRMODE_SOLID);
     clip_top = 0;
+    origin_x = 0;
     cur_fg = -1;
     gfx_rect(0, 0, UI_W, UI_H, C_WHITE);
 }
@@ -65,6 +71,7 @@ void gfx_update(void)
 void gfx_pixel(int x, int y, int c)
 {
     const struct clip *k = &clips[clip_top];
+    x += origin_x;
     if (x < k->x0 || y < k->y0 || x >= k->x1 || y >= k->y1)
         return;
     set_fg(c);
@@ -74,6 +81,7 @@ void gfx_pixel(int x, int y, int c)
 void gfx_rect(int x, int y, int w, int h, int c)
 {
     const struct clip *k = &clips[clip_top];
+    x += origin_x;
     int x0 = imax(x, k->x0), y0 = imax(y, k->y0);
     int x1 = imin(x + w, k->x1), y1 = imin(y + h, k->y1);
     if (x1 <= x0 || y1 <= y0)
@@ -200,17 +208,15 @@ void gfx_text_fit(int x, int y, const char *s, int max_w, int c, bool bold)
     int dots_w = dots->width + (bold ? 1 : 0);
     const unsigned char *p = (const unsigned char *)s;
     const unsigned char *cut = p;        /* end of the text we will draw   */
-    int w = 0, cut_w = 0;                /* advance up to p / up to cut    */
+    int w = 0;                           /* advance up to p                */
     ucschar_t cp;
     while (*p) {
         const unsigned char *next = utf8decode(p, &cp);
         w += advance(glyph(cp), bold);
         if (w + dots_w > max_w)
             break;
-        if (cp != ' ') {                 /* only cut after a visible char */
+        if (cp != ' ')                   /* only cut after a visible char */
             cut = next;
-            cut_w = w;
-        }
         p = next;
     }
     int px = x;
@@ -220,7 +226,6 @@ void gfx_text_fit(int x, int y, const char *s, int max_w, int c, bool bold)
         draw_glyph(px, y, g, c, bold);
         px += advance(g, bold);
     }
-    (void)cut_w;
     draw_glyph(px, y, dots, c, bold);
 }
 
@@ -231,4 +236,29 @@ void gfx_text_centred(int y, const char *s, int c, bool bold)
         gfx_text_fit(UI_MARGIN, y, s, UI_W - 2 * UI_MARGIN, c, bold);
     else
         gfx_text((UI_W - w) / 2, y, s, c, bold);
+}
+
+/* Scrolling text, same timing as the mockup: wait 1.2 s, then move at
+ * 28 px/s, with a 28 px gap before the text repeats. */
+void gfx_text_marquee(int x, int y, const char *s, int max_w, int c, bool bold, long ticks)
+{
+    int w = gfx_text_width(s, bold);
+    if (w <= max_w) {
+        gfx_text(x, y, s, c, bold);
+        return;
+    }
+    if (ticks < 0) {
+        gfx_text_fit(x, y, s, max_w, c, bold);
+        return;
+    }
+    const long pause = HZ * 12 / 10;
+    const int gap = 28, speed = 28;
+    int travel = w + gap;
+    long cycle = pause + (long)travel * HZ / speed;
+    long t = ticks % cycle;
+    int off = t > pause ? (int)((t - pause) * speed / HZ) : 0;
+    gfx_push_clip(x, y - 1, max_w, UI_FONT_ROWS + 2);
+    gfx_text(x - off, y, s, c, bold);
+    gfx_text(x - off + travel, y, s, c, bold);
+    gfx_pop_clip();
 }

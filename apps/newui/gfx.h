@@ -21,10 +21,14 @@ enum ui_colour { C_WHITE = 0, C_LIGHT = 1, C_DARK = 2, C_BLACK = 3 };
 struct ui_icon { int w, h; const char *const *rows; };
 extern const struct ui_icon ICON_PLAY, ICON_PAUSE, ICON_LOCK, ICON_CHEV;
 
+/* Text that scrolls when it doesn't fit: ticks < 0 means draw with "…". */
+void gfx_text_marquee(int x, int y, const char *utf8, int max_w, int c, bool bold, long ticks);
+
 void gfx_clear(void);
 void gfx_update(void);
 
 void gfx_push_clip(int x, int y, int w, int h);   /* intersects with current */
+void gfx_set_origin(int dx);                      /* shift all drawing right by dx */
 void gfx_pop_clip(void);
 
 void gfx_pixel(int x, int y, int c);

@@ -51,6 +51,8 @@ playlist_viewer.c
 plugin.c
 root_menu.c
 newui/newui.c
+newui/list.c
+newui/menus.c
 newui/gfx.c
 newui/font_ui.c
 screens.c

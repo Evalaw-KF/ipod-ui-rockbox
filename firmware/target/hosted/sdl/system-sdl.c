@@ -322,6 +322,9 @@ int hostfs_flush(void)
 
 void sys_handle_argv(int argc, char *argv[])
 {
+    /* ipod-ui: let a wrapping macOS app bundle say where simdisk/ is */
+    if (getenv("ROCKBOX_SIM_ROOT"))
+        sim_root_dir = getenv("ROCKBOX_SIM_ROOT");
     if (argc >= 1)
     {
         int x;
