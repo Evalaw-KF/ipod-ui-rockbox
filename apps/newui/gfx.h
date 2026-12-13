@@ -41,6 +41,7 @@ int  gfx_text_width(const char *utf8, bool bold);
 int  gfx_text(int x, int y, const char *utf8, int c, bool bold); /* returns end x */
 /* Draw text, ending in "…" if it is wider than max_w. */
 void gfx_text_fit(int x, int y, const char *utf8, int max_w, int c, bool bold);
+int  gfx_text_fit_width(const char *utf8, int max_w, bool bold);
 void gfx_text_centred(int y, const char *utf8, int c, bool bold);
 
 #endif

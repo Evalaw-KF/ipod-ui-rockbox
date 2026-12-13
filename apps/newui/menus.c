@@ -15,6 +15,7 @@
 #include "menus/eq_menu.h"
 #include "gfx.h"
 #include "ui.h"
+#include "library.h"
 
 /* ---- helpers for simple fixed menus ---------------------------------- */
 
@@ -55,8 +56,17 @@ static const struct menu_def music_def = { music_labels, music_chev };
 
 static void music_select(struct ui_screen *s, int i)
 {
-    (void)s; (void)i;
-    ui_message("Coming in stage 3");
+    (void)s;
+    if (!library_ready()) {
+        ui_message(library_status());
+        return;
+    }
+    switch (i) {
+        case 0: ui_push(library_artists, 0);   break;
+        case 1: ui_push(library_albums, 0);    break;
+        case 2: ui_push(library_all_songs, 0); break;
+        case 3: ui_push(library_playlists, 0); break;
+    }
 }
 
 static void menus_music(struct ui_screen *s, int arg)
@@ -67,7 +77,8 @@ static void menus_music(struct ui_screen *s, int arg)
 
 /* ---- About ------------------------------------------------------------ */
 
-static const char *const about_labels[] = { "Capacity", "Available", "Version" };
+static const char *const about_labels[] = { "Songs", "Artists", "Albums", "Capacity", "Available", "Version" };
+static int about_counts[3];
 
 /* KiB -> "119.1 GB" (or MB for small sizes) */
 static void format_size(char *buf, size_t n, unsigned long long kib)
@@ -85,12 +96,17 @@ static const char *about_detail(struct ui_screen *s, int i, char *buf, size_t n)
     (void)s;
     sector_t size = 0, free = 0;
     switch (i) {
-        case 0:
-        case 1:
-            volume_size(IF_MV(0,) &size, &free);
-            format_size(buf, n, i == 0 ? size : free);
+        case 0: case 1: case 2:
+            if (about_counts[i] < 0)
+                return "-";
+            snprintf(buf, n, "%d", about_counts[i]);
             return buf;
-        case 2:
+        case 3:
+        case 4:
+            volume_size(IF_MV(0,) &size, &free);
+            format_size(buf, n, i == 3 ? size : free);
+            return buf;
+        case 5:
             return "0.1";
     }
     return "";
@@ -106,7 +122,10 @@ static void menus_about(struct ui_screen *s, int arg)
 {
     (void)arg;
     strlcpy(s->title, "About", sizeof s->title);
-    ui_list_init(&s->list, 3);
+    about_counts[0] = library_count_songs();
+    about_counts[1] = library_count_artists();
+    about_counts[2] = library_count_albums();
+    ui_list_init(&s->list, 6);
     s->list.is_static = true;
     s->list.label = about_label;
     s->list.detail = about_detail;

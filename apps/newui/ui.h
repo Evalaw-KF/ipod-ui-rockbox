@@ -18,6 +18,7 @@ struct ui_list {
     long sel_tick;      /* when sel last changed (starts long-title scroll) */
     bool is_static;     /* information list: no selection bar             */
     bool marquee;       /* set while drawing: selected title overflows    */
+    const char *empty;  /* shown centred when count == 0 (may be NULL)    */
 
     /* Row content. buf is scratch space the callback may fill and return. */
     const char *(*label)(struct ui_screen *s, int i, char *buf, size_t n);
@@ -34,8 +35,10 @@ void ui_list_draw(struct ui_screen *s, struct ui_list *l, long now);
 
 /* ---- screens (newui.c) ---------------------------------------------- */
 
+#define UI_TITLE_MAX 96
+
 struct ui_screen {
-    char title[48];
+    char title[UI_TITLE_MAX];
     struct ui_list list;
     /* Either a list screen (draw == NULL) or a custom one. */
     void (*draw)(struct ui_screen *s, long now);
@@ -44,6 +47,8 @@ struct ui_screen {
     void (*select)(struct ui_screen *s, int i);
     /* Optional custom key handling; return true if the key was used. */
     bool (*key)(struct ui_screen *s, long key, bool repeat);
+    /* Optional: free what the screen holds, after it has slid away. */
+    void (*destroy)(struct ui_screen *s);
     void *ctx;
     int arg;
 };
@@ -53,6 +58,7 @@ typedef void (*ui_screen_init)(struct ui_screen *s, int arg);
 void ui_push(ui_screen_init init, int arg);  /* slides in from the right */
 void ui_pop(void);                           /* slides back (Menu)       */
 void ui_message(const char *text);           /* short black message box  */
+void ui_set_title(struct ui_screen *s, const char *title); /* UTF-8 safe copy */
 void ui_redraw(void);                        /* request a fresh frame    */
 bool ui_motion(void);                        /* motion switched on?      */
 

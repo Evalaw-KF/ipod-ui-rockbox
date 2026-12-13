@@ -196,6 +196,29 @@ int gfx_text(int x, int y, const char *s, int c, bool bold)
     return x;
 }
 
+/* Width that gfx_text_fit() will draw for s, so a fitted title can be centred. */
+int gfx_text_fit_width(const char *s, int max_w, bool bold)
+{
+    int full = gfx_text_width(s, bold);
+    if (full <= max_w)
+        return full;
+    const struct ui_glyph *dots = glyph(0x2026);
+    int dots_w = dots->width + (bold ? 1 : 0);
+    const unsigned char *p = (const unsigned char *)s;
+    int w = 0, cut_w = 0;
+    ucschar_t cp;
+    while (*p) {
+        const unsigned char *next = utf8decode(p, &cp);
+        w += advance(glyph(cp), bold);
+        if (w + dots_w > max_w)
+            break;
+        if (cp != ' ')
+            cut_w = w;
+        p = next;
+    }
+    return cut_w + advance(dots, bold);
+}
+
 void gfx_text_fit(int x, int y, const char *s, int max_w, int c, bool bold)
 {
     if (gfx_text_width(s, bold) <= max_w) {

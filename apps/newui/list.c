@@ -106,6 +106,11 @@ void ui_list_draw(struct ui_screen *s, struct ui_list *l, long now)
     if (last > n - 1) last = n - 1;
 
     l->marquee = false;
+    if (n == 0) {                                      /* empty list */
+        if (l->empty)
+            gfx_text_centred(UI_Y0 + (bottom - UI_Y0) / 2 - 5, l->empty, C_DARK, false);
+        return;
+    }
     gfx_push_clip(0, UI_Y0, UI_W, bottom - UI_Y0);
 
     for (int i = first; i <= last; i++)

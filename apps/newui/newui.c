@@ -7,6 +7,8 @@
  * otherwise it sleeps until a key or a 1 s status refresh.
  */
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include "config.h"
 #include "kernel.h"
 #include "button.h"
@@ -20,6 +22,8 @@
 #include "gfx.h"
 #include "ui.h"
 #include "newui.h"
+#include "library.h"
+#include "rbunicode.h"
 
 #define MAX_DEPTH      8
 #define SLIDE_TICKS    (HZ * 16 / 100)    /* 160 ms */
@@ -49,6 +53,30 @@ void ui_redraw(void) { }      /* every loop pass redraws; kept for clarity */
 
 static struct ui_screen *top(void) { return &stack[depth - 1]; }
 
+void ui_set_title(struct ui_screen *s, const char *title)
+{
+    /* copy whole UTF-8 characters only */
+    size_t n = strlen(title);
+    if (n >= sizeof s->title) {
+        n = sizeof s->title - 1;
+        while (n > 0 && (title[n] & 0xC0) == 0x80)
+            n--;
+    }
+    memcpy(s->title, title, n);
+    s->title[n] = '\0';
+}
+
+/* Finish any slide at once; a screen that was sliding away is freed. */
+static void end_slide(void)
+{
+    if (!slide.active)
+        return;
+    slide.active = false;
+    if (slide.dir < 0 && slide.popped.destroy)
+        slide.popped.destroy(&slide.popped);
+    slide.popped.destroy = NULL;
+}
+
 void ui_message(const char *text)
 {
     message = text;
@@ -66,6 +94,7 @@ void ui_push(ui_screen_init init, int arg)
 {
     if (depth >= MAX_DEPTH)
         return;
+    end_slide();
     struct ui_screen *s = &stack[depth];
     memset(s, 0, sizeof *s);
     s->arg = arg;
@@ -83,6 +112,7 @@ void ui_pop(void)
 {
     if (depth <= 1)
         return;
+    end_slide();
     depth--;
     if (motion) {
         slide.popped = stack[depth];          /* keep it drawable while it leaves */
@@ -90,7 +120,8 @@ void ui_pop(void)
         slide.dir = -1;
         slide.start = current_tick;
         slide.leaving = &slide.popped;
-    }
+    } else if (stack[depth].destroy)
+        stack[depth].destroy(&stack[depth]);
 }
 
 /* ---- drawing --------------------------------------------------------- */
@@ -98,11 +129,9 @@ void ui_pop(void)
 static void draw_header(const char *title)
 {
     gfx_rect(0, 0, UI_W, UI_HEADER_H, C_WHITE);
-    int tw = gfx_text_width(title, true), max_w = UI_W - 50;
-    if (tw <= max_w)
-        gfx_text((UI_W - tw) / 2, 5, title, C_BLACK, true);
-    else
-        gfx_text_fit(25, 5, title, max_w, C_BLACK, true);
+    /* as the mockup: fit to W - 50, then centre what is drawn */
+    int max_w = UI_W - 50, tw = gfx_text_fit_width(title, max_w, true);
+    gfx_text_fit((UI_W - tw) / 2, 5, title, max_w, C_BLACK, true);
     if (button_hold())
         gfx_icon(7, 6, &ICON_LOCK, C_BLACK);
     else {
@@ -172,7 +201,7 @@ static bool step(int ticks, long now)
     bool more = false;
     if (slide.active) {
         if (now - slide.start >= SLIDE_TICKS)
-            slide.active = false;
+            end_slide();
         else
             more = true;
     }
@@ -228,12 +257,23 @@ void newui_main(void)
     ui_push(menus_main, 0);
 
     while (true) {
+        library_poll();
         long now = current_tick;
         animating = step((int)(now - last), now);
         last = now;
         draw_frame(now);
 
         long btn = button_get_w_tmo(animating ? FRAME_TICKS : HZ);
+#ifdef SIMULATOR
+        if (btn != BUTTON_NONE && getenv("NEWUI_DEBUG_LOG")) {  /* simulator key log */
+            FILE *f = fopen(getenv("NEWUI_DEBUG_LOG"), "a");
+            if (f) {
+                fprintf(f, "%ld ui btn=%lx hold=%d depth=%d ready=%d\n", current_tick,
+                        btn, button_hold(), depth, library_ready());
+                fclose(f);
+            }
+        }
+#endif
         if (btn == BUTTON_NONE)
             continue;
 

@@ -2381,8 +2381,12 @@ static void NO_INLINE add_tagcache(char *path, unsigned long mtime)
     entry.tag_offset[tag_mtime] = mtime;
 
     /* String tags. */
+    /* ipod-ui: the canonical artist is the album artist when there is one
+     * (as on an iPod), so a compilation is listed once under its album
+     * artist; otherwise it is the track artist. */
     has_artist = id3.artist != NULL
-        && strlen(id3.artist) > 0;
+        && strlen(id3.artist) > 0
+        && !(id3.albumartist != NULL && strlen(id3.albumartist) > 0);
     has_grouping = id3.grouping != NULL
         && strlen(id3.grouping) > 0;
 
@@ -3481,6 +3485,17 @@ static bool commit(void)
     }
 #endif /*defined(PLUGIN)*/
 
+#if defined(SIMULATOR) && !defined(PLUGIN)
+    /* ipod-ui: the simulator has no dircache to borrow from, so take free
+     * memory instead, as the real iPod effectively does. */
+    bool sim_tempbuf = false;
+    if (tempbuf_size == 0)
+    {
+        allocate_tempbuf();
+        sim_tempbuf = tempbuf_size > 0;
+    }
+#endif
+
     /* And finally fail if there are no buffers available. */
     if (tempbuf_size == 0)
     {
@@ -3585,6 +3600,11 @@ commit_error:
 #endif /* HAVE_TC_RAMCACHE */
 
     read_lock--;
+
+#if defined(SIMULATOR) && !defined(PLUGIN)
+    if (sim_tempbuf)
+        free_tempbuf();
+#endif
 
 #ifdef HAVE_DIRCACHE
     /* Resume the dircache, if we stole the buffer. */

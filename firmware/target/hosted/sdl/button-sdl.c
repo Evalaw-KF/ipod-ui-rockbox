@@ -287,6 +287,16 @@ static bool event_handler(SDL_Event *event)
     case SDL_KEYDOWN:
     case SDL_KEYUP:
         ev_key = event->key.keysym.sym;
+        if (getenv("NEWUI_DEBUG_LOG"))      /* ipod-ui: simulator key log */
+        {
+            FILE *f = fopen(getenv("NEWUI_DEBUG_LOG"), "a");
+            if (f)
+            {
+                fprintf(f, "%ld sdl %s key=%d\n", current_tick,
+                        event->type == SDL_KEYDOWN ? "down" : "up", (int)ev_key);
+                fclose(f);
+            }
+        }
         button_event(ev_key, event->type == SDL_KEYDOWN);
         break;
 
