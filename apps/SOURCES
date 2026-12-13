@@ -60,6 +60,9 @@ newui/font_ui.c
 newui/battlog.c
 newui/lock.c
 newui/eq.c
+newui/alarm.c
+newui/lyrics.c
+newui/extras.c
 screens.c
 settings.c
 settings_list.c

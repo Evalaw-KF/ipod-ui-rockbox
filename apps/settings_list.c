@@ -2377,6 +2377,11 @@ const struct settings_list settings[] = {
                 3, "list_accel_wait", UNIT_SEC, 1, 10, 1,
                 scanaccel_formatter, NULL, NULL),
 #endif /* HAVE_WHEEL_ACCELERATION */
+    /* newui: clock in the header, and the alarm */
+    OFFON_SETTING(0, newui_clock, LANG_TIME, false, "newui clock", NULL),
+    OFFON_SETTING(0, newui_alarm_on, LANG_ALARM_MOD_ALARM_MENU, false, "newui alarm", NULL),
+    INT_SETTING(0, newui_alarm_min, LANG_ALARM_MOD_ALARM_MENU, 450, "newui alarm min",
+                UNIT_INT, 0, 1439, 1, NULL, NULL, NULL),
     /* keyclick */
 #ifdef HAVE_HARDWARE_CLICK
     CHOICE_SETTING(0, keyclick, LANG_KEYCLICK_SOFTWARE, 0,

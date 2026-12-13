@@ -382,3 +382,19 @@ void gfx_big_text(int x, int y, const char *s, int c)
     lcd_putsxy(x + origin_x, y - GFX_BIG_DIGIT_TOP, (const unsigned char *)s);
     lcd_set_viewport(NULL);             /* restores the foreground gfx last set */
 }
+
+/* ---- bitmaps (album art) ------------------------------------------------ */
+
+/* Draw a bitmap in the LCD's native format (as the buffering thread decodes
+ * album art), cropped to the clip. stride is as for lcd_bitmap_part(). */
+void gfx_bitmap(int x, int y, const void *data, int bw, int bh, int stride)
+{
+    const struct clip *k = &clips[clip_top];
+    x += origin_x;
+    int x0 = imax(x, k->x0), y0 = imax(y, k->y0);
+    int x1 = imin(x + bw, k->x1), y1 = imin(y + bh, k->y1);
+    if (x1 <= x0 || y1 <= y0)
+        return;
+    lcd_set_drawmode(DRMODE_SOLID);
+    lcd_bitmap_part((const fb_data *)data, x0 - x, y0 - y, stride, x0, y0, x1 - x0, y1 - y0);
+}

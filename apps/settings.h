@@ -894,6 +894,11 @@ struct user_settings
     bool keyclick_hardware; /* hardware piezo keyclick */
 #endif
 
+    /* newui */
+    bool newui_clock;       /* show the time as the title of Main/Now Playing */
+    bool newui_alarm_on;    /* alarm set */
+    int  newui_alarm_min;   /* alarm time, minutes after midnight */
+
     char start_directory[MAX_PATHNAME+1];
     /* Has the root been customized from the .cfg file? false = no, true = loaded from cfg */
     bool keep_directory;  /* this saves the last path visited in the file browser */

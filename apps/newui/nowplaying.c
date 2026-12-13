@@ -3,6 +3,7 @@
  *   wheel   volume (a volume bar replaces the progress bar for 1.5 s)
  *   Select  scrub mode: the wheel moves through the song, 3 s per click;
  *           Select again, or 3 s without input, ends it
+ *   hold Select  lyrics view (if a .lrc file sits next to the song); again to leave
  *   Left / Right  previous / next (handled for every screen in newui.c)
  *   Menu    back
  */
@@ -23,6 +24,11 @@
 #include "ui.h"
 #include "nowplaying.h"
 #include "library.h"
+#include "lyrics.h"
+#include "lcd.h"
+#ifdef HAVE_ALBUMART
+#include "buffering.h"
+#endif
 
 #define L        UI_MARGIN
 #define R        (UI_W - UI_MARGIN)
@@ -43,7 +49,15 @@ static struct {
     unsigned long track_crc; /* to notice a new song */
     bool shuffled;           /* started with Shuffle Songs */
     bool marquee;            /* some line is too long: keep redrawing */
-} np;
+    bool lyrics_view;        /* showing lyrics instead of the song details */
+    int  ly_idx;             /* current lyric line (to restart its scrolling) */
+    long ly_tick;
+    long drawn_at;           /* last np_draw(), for the redraw cadence */
+    int  art_slot;           /* albumart slot, -1 = none */
+} np = { .art_slot = -1 };
+
+#define ART_W 56
+#define ART_H 56
 
 void nowplaying_set_shuffled(bool on) { np.shuffled = on; }
 
@@ -76,13 +90,104 @@ static void fmt_time(char *buf, size_t n, long ms)
         snprintf(buf, n, "%ld:%02ld", s / 60, s % 60);
 }
 
-static void line(const char *s, int y, int c, bool bold, long now)
+static void line_at(int x, int w, const char *s, int y, int c, bool bold, long now)
 {
     if (!s || !*s)
         return;
-    if (gfx_text_width(s, bold) > CW)
+    if (gfx_text_width(s, bold) > w)
         np.marquee = true;
-    gfx_text_marquee(L, y, s, CW, c, bold, ui_motion() ? now - np.track_tick : -1);
+    gfx_text_marquee(x, y, s, w, c, bold, ui_motion() ? now - np.track_tick : -1);
+}
+
+static void line(const char *s, int y, int c, bool bold, long now)
+{
+    line_at(L, CW, s, y, c, bold, now);
+}
+
+/* ---- album art ------------------------------------------------------------
+ * Rockbox's buffering thread decodes the art (embedded JPEG, or cover.jpg /
+ * folder.jpg / <album>.jpg / cover.bmp in the folder, as chosen by the
+ * "album art" setting) already dithered to the LCD format, and scaled to fit
+ * ART_W x ART_H. We claim one slot of that size, once, and ask for the
+ * current track's handle when drawing. */
+
+void nowplaying_init(void)
+{
+#ifdef HAVE_ALBUMART
+    if (np.art_slot >= 0)
+        return;
+    struct dim d = { ART_W, ART_H };
+    np.art_slot = playback_claim_aa_slot(&d);
+    if (np.art_slot >= 0 && active())
+        playback_update_aa_dims();      /* something is already playing */
+#endif
+}
+
+/* Draws the art box at (x, y); false if the song has none (yet). */
+static bool draw_art(int x, int y)
+{
+#ifdef HAVE_ALBUMART
+    if (np.art_slot < 0)
+        return false;
+    int hid = playback_current_aa_hid(np.art_slot);
+    struct bitmap *bmp;
+    if (hid < 0 || bufgetdata(hid, 0, (void *)&bmp) <= 0 || !bmp->data)
+        return false;
+    int w = bmp->width < ART_W ? bmp->width : ART_W;
+    int h = bmp->height < ART_H ? bmp->height : ART_H;
+    gfx_bitmap(x + (ART_W - w) / 2, y + (ART_H - h) / 2, bmp->data, w, h,
+               STRIDE_MAIN(bmp->width, bmp->height));
+    return true;
+#else
+    (void)x; (void)y;
+    return false;
+#endif
+}
+
+/* ---- lyrics ------------------------------------------------------------------ */
+
+static void ly_centred(int y, const char *s, int c, bool bold, long now, bool scroll)
+{
+    if (!s || !*s)
+        return;
+    int w = gfx_text_width(s, bold);
+    if (w > CW) {
+        if (scroll) {
+            np.marquee = true;
+            gfx_text_marquee(L, y, s, CW, c, bold, ui_motion() ? now - np.ly_tick : -1);
+        } else
+            gfx_text_fit(L, y, s, CW, c, bold);
+    } else
+        gfx_text(L + (CW - w) / 2, y, s, c, bold);
+}
+
+static void draw_lyrics(long elapsed, long now)
+{
+    if (lyrics_synced()) {
+        int i = lyrics_index_at(elapsed);
+        if (i != np.ly_idx) {
+            np.ly_idx = i;
+            np.ly_tick = now;
+        }
+        ly_centred(26, lyrics_line(i - 1), C_DARK, false, now, false);
+        ly_centred(44, lyrics_line(i), C_BLACK, true, now, true);
+        ly_centred(62, lyrics_line(i + 1), C_DARK, false, now, false);
+        ly_centred(80, lyrics_line(i + 2), C_LIGHT, false, now, false);
+    } else {                                   /* plain text: first lines, static */
+        for (int k = 0; k < 4 && k < lyrics_count(); k++)
+            ly_centred(26 + 18 * k, lyrics_line(k), C_DARK, false, now, false);
+    }
+}
+
+bool nowplaying_poll_ticks(long *ticks)
+{
+    /* the lyrics view needs ~4 frames a second while playing */
+    if (np.lyrics_view && lyrics_available() && TIME_BEFORE(current_tick, np.drawn_at + HZ) &&
+        (audio_status() & AUDIO_STATUS_PLAY) && !(audio_status() & AUDIO_STATUS_PAUSE)) {
+        *ticks = HZ / 4;
+        return true;
+    }
+    return false;
 }
 
 static int volume_min(void)  { return sound_min(SOUND_VOLUME); }
@@ -116,41 +221,57 @@ static void np_draw(struct ui_screen *s, long now)
         np.seek_pending = false;
     }
 
-    /* queue position, with shuffle / repeat icons on the right */
     char buf[48];
-    int ix = R;
-    if (global_settings.repeat_mode != REPEAT_OFF) {
-        const struct ui_icon *ic = global_settings.repeat_mode == REPEAT_ONE ? &IC_REPEAT1 : &IC_REPEAT;
-        ix -= ic->w;
-        gfx_icon(ix, 29, ic, C_DARK);
-        ix -= 5;
-    }
-    if (np.shuffled || global_settings.playlist_shuffle) {
-        ix -= IC_SHUFFLE.w;
-        gfx_icon(ix, 29, &IC_SHUFFLE, C_DARK);
-    }
-    int qpos, qtotal;
-    if (!library_queue_position(&qpos, &qtotal)) {
-        qpos = playlist_get_display_index();
-        qtotal = playlist_amount();
-    }
-    snprintf(buf, sizeof buf, "%d of %d", qpos, qtotal);
-    gfx_text(L, 28, buf, C_DARK, false);
+    np.drawn_at = now;
+    lyrics_load(id3->path);
+    bool show_lyrics = np.lyrics_view && lyrics_available();
 
-    /* title (file name if untagged), artist, album */
-    const char *title = id3->title;
-    char name[64];
-    if (!title || !*title) {
-        const char *slash = strrchr(id3->path, '/');
-        strlcpy(name, slash ? slash + 1 : id3->path, sizeof name);
-        char *dot = strrchr(name, '.');
-        if (dot) *dot = '\0';
-        title = name;
+    if (show_lyrics)
+        draw_lyrics(np.mode == NP_SCRUB ? np.scrub_ms : (long)id3->elapsed, now);
+    else {
+        /* title (file name if untagged), artist, album */
+        const char *title = id3->title;
+        char name[64];
+        if (!title || !*title) {
+            const char *slash = strrchr(id3->path, '/');
+            strlcpy(name, slash ? slash + 1 : id3->path, sizeof name);
+            char *dot = strrchr(name, '.');
+            if (dot) *dot = '\0';
+            title = name;
+        }
+        const char *artist = id3->artist && *id3->artist ? id3->artist : id3->albumartist;
+
+        /* with art: picture on the left, text on the right */
+        bool art = draw_art(L, 26);
+        int tx = art ? L + ART_W + 6 : L;
+        int tw = R - tx;
+        int ty1 = art ? 30 : 45, ty2 = art ? 44 : 59, ty3 = art ? 58 : 73;
+        int qy = art ? 71 : 28;                  /* "n of m" row and icons */
+
+        /* queue position, with shuffle / repeat icons on the right */
+        int ix = R;
+        if (global_settings.repeat_mode != REPEAT_OFF) {
+            const struct ui_icon *ic = global_settings.repeat_mode == REPEAT_ONE ? &IC_REPEAT1 : &IC_REPEAT;
+            ix -= ic->w;
+            gfx_icon(ix, qy + 1, ic, C_DARK);
+            ix -= 5;
+        }
+        if (np.shuffled || global_settings.playlist_shuffle) {
+            ix -= IC_SHUFFLE.w;
+            gfx_icon(ix, qy + 1, &IC_SHUFFLE, C_DARK);
+        }
+        int qpos, qtotal;
+        if (!library_queue_position(&qpos, &qtotal)) {
+            qpos = playlist_get_display_index();
+            qtotal = playlist_amount();
+        }
+        snprintf(buf, sizeof buf, "%d of %d", qpos, qtotal);
+        gfx_text(tx, qy, buf, C_DARK, false);
+
+        line_at(tx, tw, title, ty1, C_BLACK, true, now);
+        line_at(tx, tw, artist, ty2, C_BLACK, false, now);
+        line_at(tx, tw, id3->album, ty3, C_DARK, false, now);
     }
-    const char *artist = id3->artist && *id3->artist ? id3->artist : id3->albumartist;
-    line(title, 45, C_BLACK, true, now);
-    line(artist, 59, C_BLACK, false, now);
-    line(id3->album, 73, C_DARK, false, now);
 
     if (np.mode == NP_VOLUME) {
         gfx_icon(L, 94, &IC_SPKLO, C_BLACK);
@@ -175,6 +296,8 @@ static void np_draw(struct ui_screen *s, long now)
     buf[0] = '-';
     fmt_time(buf + 1, sizeof buf - 1, len - pos);
     gfx_text(R - gfx_text_width(buf, false), 105, buf, C_DARK, false);
+    if (lyrics_available() && !show_lyrics)       /* hold Select to read them */
+        gfx_text((UI_W - gfx_text_width("Lyrics", false)) / 2, 105, "Lyrics", C_DARK, false);
 }
 
 static void finish_seek(void)
@@ -243,9 +366,25 @@ static bool np_key(struct ui_screen *s, long key, bool repeat)
     return false;
 }
 
+/* Hold Select: lyrics view on / off */
+static void np_hold_select(struct ui_screen *s, int i)
+{
+    (void)s; (void)i;
+    if (np.lyrics_view)
+        np.lyrics_view = false;
+    else if (lyrics_available())
+        np.lyrics_view = true;
+    else
+        ui_message("No lyrics");
+}
+
 void nowplaying_screen(struct ui_screen *s, int arg)
 {
     (void)arg;
+    nowplaying_init();
+    s->hold_select = np_hold_select;
+    np.lyrics_view = false;
+    np.ly_idx = -2;
     ui_set_title(s, "Now Playing");
     s->draw = np_draw;
     s->animating = np_animating;

@@ -25,6 +25,8 @@
 #include "nowplaying.h"
 #include "lock.h"
 #include "eq.h"
+#include "alarm.h"
+#include "extras.h"
 
 /* ---- helpers for simple fixed menus ---------------------------------- */
 
@@ -226,7 +228,7 @@ enum {
 #ifdef HAVE_LCD_CONTRAST
     SET_CONTRAST,
 #endif
-    SET_DATETIME, SET_ABOUT, SET_COUNT
+    SET_DATETIME, SET_CLOCK, SET_ALARM, SET_ABOUT, SET_COUNT
 };
 static const char *const settings_labels[] = {
     "Shuffle", "Repeat", "Backlight", "EQ", "Sound Check", "Sleep Timer",
@@ -236,7 +238,7 @@ static const char *const settings_labels[] = {
 #ifdef HAVE_LCD_CONTRAST
     "Contrast",
 #endif
-    "Date & Time", "About"
+    "Date & Time", "Clock", "Alarm", "About"
 };
 static const bool settings_chev[] = {
     false, false, false, true, false, false,
@@ -246,7 +248,7 @@ static const bool settings_chev[] = {
 #ifdef HAVE_LCD_CONTRAST
     true,
 #endif
-    true, true
+    true, false, true, true
 };
 static const struct menu_def settings_def = { settings_labels, settings_chev };
 
@@ -310,6 +312,10 @@ static const char *settings_detail(struct ui_screen *s, int i, char *buf, size_t
             return buf;
         }
 #endif
+        case SET_CLOCK:
+            return global_settings.newui_clock ? "On" : "Off";
+        case SET_ALARM:
+            return alarm_detail(buf, n);
         case SET_DATETIME: {
             struct tm *tm = get_time();
             if (!clock_is_set(tm))
@@ -631,6 +637,12 @@ static void settings_select(struct ui_screen *s, int i)
         case SET_DATETIME:
             ui_push(menus_datetime, 0);
             return;
+        case SET_CLOCK:
+            global_settings.newui_clock = !global_settings.newui_clock;
+            break;
+        case SET_ALARM:
+            ui_push(menus_alarm, 0);
+            return;
         case SET_ABOUT:
             ui_push(menus_about, 0);
             return;
@@ -647,8 +659,8 @@ static void menus_settings(struct ui_screen *s, int arg)
 
 /* ---- Main ------------------------------------------------------------- */
 
-static const char *const main_labels[] = { "Music", "Now Playing", "Shuffle Songs", "Settings" };
-static const bool main_chev[] = { true, true, false, true };
+static const char *const main_labels[] = { "Music", "Now Playing", "Shuffle Songs", "Extras", "Settings" };
+static const bool main_chev[] = { true, true, false, true, true };
 static const struct menu_def main_def = { main_labels, main_chev };
 
 static void main_select(struct ui_screen *s, int i)
@@ -658,12 +670,13 @@ static void main_select(struct ui_screen *s, int i)
         case 0: ui_push(music_or_updating, 0);     break;
         case 1: ui_push(nowplaying_screen, 0);     break;
         case 2: library_shuffle_songs();           break;
-        case 3: ui_push(menus_settings, 0);        break;
+        case 3: ui_push(menus_extras, 0);          break;
+        case 4: ui_push(menus_settings, 0);        break;
     }
 }
 
 void menus_main(struct ui_screen *s, int arg)
 {
     (void)arg;
-    setup_menu(s, "iPod", &main_def, 4, main_select);
+    setup_menu(s, "iPod", &main_def, 5, main_select);
 }

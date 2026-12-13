@@ -30,6 +30,8 @@
 #include "usb_screen.h"
 #include "battlog.h"
 #include "lock.h"
+#include "alarm.h"
+#include "timefuncs.h"
 
 #define MAX_DEPTH      8
 #define SLIDE_TICKS    (HZ * 16 / 100)    /* 160 ms */
@@ -218,8 +220,25 @@ void ui_draw_battery(int y)
     gfx_battery(UI_W - 21, y, header_battery_percent());
 }
 
+/* Settings > Clock: the main menu and Now Playing show the time as their title
+ * (like Apple's "Time in Title"). The idle loop redraws every second, so it
+ * ticks over by itself; ui_now() reads the RTC once a second at most. */
+static const char *header_title(const char *title, char *buf, size_t n)
+{
+    if (global_settings.newui_clock && (depth == 1 || !strcmp(title, "Now Playing"))) {
+        const struct tm *tm = ui_now();
+        if (clock_is_set(tm)) {
+            clock_text(buf, n, tm);
+            return buf;
+        }
+    }
+    return title;
+}
+
 static void draw_header(const char *title)
 {
+    char clk[16];
+    title = header_title(title, clk, sizeof clk);
     gfx_rect(0, 0, UI_W, UI_HEADER_H, C_WHITE);
     /* as the mockup: fit to W - 50, then centre what is drawn */
     int max_w = UI_W - 50;
@@ -359,7 +378,7 @@ static void handle_key(long key, bool repeat)
 /* Select held on a list row: the screen's long-press action, if it has one. */
 static void do_hold_select(struct ui_screen *s)
 {
-    if (s->hold_select && !s->list.is_static && s->list.count > 0)
+    if (s->hold_select && (s->draw || (!s->list.is_static && s->list.count > 0)))   /* newui: Now Playing has no list */
         s->hold_select(s, s->list.sel);
 }
 
@@ -458,6 +477,7 @@ void newui_main(void)
 #ifdef SIMULATOR
     script_open();
 #endif
+    nowplaying_init();               /* album art slot, before anything plays */
 
     /* Take the whole screen: no Rockbox status bar or theme. */
     FOR_NB_SCREENS(i)
@@ -472,8 +492,17 @@ void newui_main(void)
     draw_frame(current_tick);        /* show the menu before the (slower) resume */
     bool resumed = library_resume(); /* last song comes back paused, if any */
     long boot_tick = current_tick;
+    bool alarm_pending = alarm_boot();   /* woken by the alarm: start the music */
 
     while (true) {
+        if (alarm_poll())                /* the alarm time has arrived */
+            alarm_pending = true;
+        /* ring once music can start (a shuffle needs the library loaded) */
+        if (alarm_pending && ((audio_status() & AUDIO_STATUS_PLAY) || library_ready())) {
+            alarm_pending = false;
+            ui_root();
+            alarm_ring();
+        }
         library_poll();
         check_battery();
         battlog_poll();
@@ -533,6 +562,7 @@ void newui_main(void)
         /* While Hold is on, look at the switch often so that turning it off
          * is seen at once; the screen is still only redrawn once a second. */
         long tmo = animating ? FRAME_TICKS : (hold ? HOLD_POLL : HZ);
+        { long np_t; if (!animating && nowplaying_poll_ticks(&np_t) && np_t < tmo) tmo = np_t; }  /* newui: lyrics view ~4 fps */
 #ifdef SIMULATOR
         if (script_pos || script_release)
             tmo = 2;                     /* a test script is running */

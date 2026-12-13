@@ -14,6 +14,7 @@
 #include "gfx.h"
 #include "ui.h"
 #include "lock.h"
+#include "alarm.h"
 
 static const char *const day_names[] = {
     "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
@@ -108,6 +109,8 @@ void lock_draw(bool hint)
 
     /* status line: lock icon left, battery right, a hint between */
     gfx_icon(7, 6, &ICON_LOCK, C_BLACK);
+    if (alarm_is_set())
+        gfx_icon(18, 6, &ICON_ALARM, C_BLACK);
     ui_draw_battery(6);
     if (hint)
         gfx_text_centred(5, "Hold is on", C_DARK, false);

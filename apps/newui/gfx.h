@@ -56,4 +56,7 @@ bool gfx_big_available(void);
 int  gfx_big_width(const char *ascii);
 void gfx_big_text(int x, int y, const char *ascii, int c);   /* y = top of the digits */
 
+/* A native-format bitmap (stride as for lcd_bitmap_part), cropped to the clip. */
+void gfx_bitmap(int x, int y, const void *data, int bw, int bh, int stride);
+
 #endif
