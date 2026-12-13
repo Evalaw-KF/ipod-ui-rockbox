@@ -1,3 +1,4 @@
+#include <string.h>
 /* newui drawing layer. See gfx.h. */
 #include "config.h"
 #include "lcd.h"
@@ -284,4 +285,30 @@ void gfx_text_marquee(int x, int y, const char *s, int max_w, int c, bool bold, 
     gfx_text(x - off, y, s, c, bold);
     gfx_text(x - off + travel, y, s, c, bold);
     gfx_pop_clip();
+}
+
+/* Centred text, wrapped at spaces to max_w, 13 px per line. */
+void gfx_text_wrapped(int y, const char *s, int max_w, int c)
+{
+    char buf[96];
+    const char *p = s;
+    while (*p) {
+        int len = 0, best = 0;
+        while (p[len]) {
+            while (p[len] && p[len] != ' ') len++;
+            memcpy(buf, p, len);
+            buf[len] = '\0';
+            if (gfx_text_width(buf, false) > max_w && best)
+                break;
+            best = len;
+            if (!p[len]) break;
+            len++;
+        }
+        memcpy(buf, p, best);
+        buf[best] = '\0';
+        gfx_text_centred(y, buf, c, false);
+        y += 13;
+        p += best;
+        while (*p == ' ') p++;
+    }
 }

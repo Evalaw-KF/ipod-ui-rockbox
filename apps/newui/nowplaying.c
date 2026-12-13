@@ -101,32 +101,6 @@ static void line(const char *s, int y, int c, bool bold, long now)
     gfx_text_marquee(L, y, s, CW, c, bold, ui_motion() ? now - np.track_tick : -1);
 }
 
-/* Centred, word-wrapped text (for "Nothing playing"). */
-static void wrapped(const char *s, int y, int max_w, int c)
-{
-    char buf[96];
-    const char *p = s;
-    while (*p) {
-        int len = 0, best = 0;
-        while (p[len]) {
-            while (p[len] && p[len] != ' ') len++;
-            memcpy(buf, p, len);
-            buf[len] = '\0';
-            if (gfx_text_width(buf, false) > max_w && best)
-                break;
-            best = len;
-            if (!p[len]) break;
-            len++;
-        }
-        memcpy(buf, p, best);
-        buf[best] = '\0';
-        gfx_text_centred(y, buf, c, false);
-        y += 13;
-        p += best;
-        while (*p == ' ') p++;
-    }
-}
-
 static int volume_min(void)  { return sound_min(SOUND_VOLUME); }
 static int volume_max(void)  { return sound_max(SOUND_VOLUME); }
 
@@ -145,7 +119,7 @@ static void np_draw(struct ui_screen *s, long now)
 
     if (!id3) {
         gfx_text_centred(52, "Nothing playing", C_BLACK, true);
-        wrapped("Choose something in Music, or pick Shuffle Songs.", 68, 128, C_DARK);
+        gfx_text_wrapped(68, "Choose something in Music, or pick Shuffle Songs.", 128, C_DARK);
         return;
     }
 

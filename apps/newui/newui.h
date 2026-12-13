@@ -3,6 +3,6 @@
 #ifndef NEWUI_H
 #define NEWUI_H
 
-void newui_main(void);
+void newui_main(void) NORETURN_ATTR;
 
 #endif

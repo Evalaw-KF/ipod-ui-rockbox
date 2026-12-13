@@ -3,6 +3,7 @@
 #define NEWUI_LIBRARY_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
 struct ui_screen;
 
@@ -24,6 +25,9 @@ int library_count_songs(void);
 int library_count_artists(void);
 int library_count_albums(void);
 
-void library_shuffle_songs(void);   /* play everything shuffled, show Now Playing */
+void library_shuffle_songs(void);
+void library_after_usb(void);         /* rescan the disk for changes */
+/* Database build progress: fills a status line, returns 0..1000 or -1. */
+int library_progress(char *line, size_t n);   /* play everything shuffled, show Now Playing */
 
 #endif

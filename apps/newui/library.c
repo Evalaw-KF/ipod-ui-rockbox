@@ -36,6 +36,9 @@
 
 static bool rebuild_requested = false;
 
+static int lib_gen = 1;        /* changes whenever the database is rebuilt */
+static bool was_ready = false;
+
 void library_poll(void)
 {
     struct tagcache_stat *st = tagcache_get_stat();
@@ -44,6 +47,33 @@ void library_poll(void)
         rebuild_requested = true;
         tagcache_rebuild();
     }
+    /* Lists opened before a rebuild point at old database positions. */
+    bool ready = library_ready();
+    if (ready && !was_ready)
+        lib_gen++;
+    was_ready = ready;
+}
+
+void library_after_usb(void)
+{
+    lib_gen++;
+    if (library_ready())
+        tagcache_update();       /* look for added, changed and deleted files */
+}
+
+int library_progress(char *line, size_t n)
+{
+    struct tagcache_stat *st = tagcache_get_stat();
+    int step = tagcache_get_commit_step();
+    if (step > 0) {
+        strlcpy(line, "Saving", n);
+        return 800 + 200 * step / TAG_COUNT;
+    }
+    if (st->processed_entries > 0)
+        snprintf(line, n, "%d folders checked", st->processed_entries);
+    else
+        strlcpy(line, "Looking for music", n);
+    return st->progress >= 0 ? st->progress * 8 : -1;
 }
 
 bool library_ready(void)
@@ -306,6 +336,7 @@ struct lib_view {
     struct lib_list *list;    /* pinned while the screen is open */
     int extra;                /* rows above the entries ("All Songs") */
     int32_t artist;           /* filters used to open child screens */
+    int gen;                  /* lib_gen when loaded */
 };
 
 #define MAX_VIEWS 12
@@ -319,6 +350,7 @@ static struct lib_view *view_new(enum view_kind kind)
             views[i].used = true;
             views[i].kind = kind;
             views[i].handle = -1;
+            views[i].gen = lib_gen;
             return &views[i];
         }
     return NULL;
@@ -392,6 +424,21 @@ static struct {
     int32_t artist;
 } next;
 
+/* A list loaded before the database was rebuilt: its ids are out of date. */
+static bool stale(struct ui_screen *s)
+{
+    struct lib_view *v = s->ctx;
+    if (v && v->gen != lib_gen) {
+        ui_message("Library updated, go back");
+        return true;
+    }
+    if (!library_ready()) {
+        ui_message(library_status());
+        return true;
+    }
+    return false;
+}
+
 /* ---- playback ------------------------------------------------------------ */
 
 /* Replace the play queue with the songs of a list, start at row 'start'
@@ -448,6 +495,8 @@ static void play_list(struct lib_list *l, int start, bool shuffle_all)
 
 static void songs_select(struct ui_screen *s, int i)
 {
+    if (stale(s))
+        return;
     struct lib_view *v = s->ctx;
     if (!v || !v->list || i >= v->list->count)
         return;
@@ -510,6 +559,8 @@ static const char *entry_name(struct lib_view *v, int i)
 /* Artist > (All Songs | album) */
 static void artist_select(struct ui_screen *s, int i)
 {
+    if (stale(s))
+        return;
     struct lib_view *v = s->ctx;
     if (i < v->extra)
         push_songs(s->title, 1, tag_virt_canonicalartist, v->artist, 0, 0, SORT_NAME);
@@ -533,6 +584,8 @@ static void artist_init(struct ui_screen *s, int arg)
 
 static void artists_select(struct ui_screen *s, int i)
 {
+    if (stale(s))
+        return;
     struct lib_view *v = s->ctx;
     next.artist = v->list->e[i].id;
     strlcpy(next.title, entry_name(v, i), sizeof next.title);
@@ -548,6 +601,8 @@ void library_artists(struct ui_screen *s, int arg)
 
 static void albums_select(struct ui_screen *s, int i)
 {
+    if (stale(s))
+        return;
     struct lib_view *v = s->ctx;
     push_songs(entry_name(v, i), 1, tag_album, v->list->e[i].id, 0, 0, SORT_TRACK);
 }

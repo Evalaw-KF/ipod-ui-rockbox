@@ -43,5 +43,6 @@ int  gfx_text(int x, int y, const char *utf8, int c, bool bold); /* returns end 
 void gfx_text_fit(int x, int y, const char *utf8, int max_w, int c, bool bold);
 int  gfx_text_fit_width(const char *utf8, int max_w, bool bold);
 void gfx_text_centred(int y, const char *utf8, int c, bool bold);
+void gfx_text_wrapped(int y, const char *utf8, int max_w, int c); /* centred */
 
 #endif

@@ -224,6 +224,9 @@ static void usb_screens_draw(struct usb_screen_vps_t *usb_screen_vps_ar)
 #endif
 }
 
+/* ipod-ui: the new interface draws its own "Connected" screen. */
+void (*usb_screen_draw_override)(void) = NULL;
+
 void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
 {
 #ifdef SIMULATOR /* the sim allows toggling USB fast enough to overflow viewportmanagers stack */
@@ -276,7 +279,10 @@ void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
         font_disable_all();
     }
     usb_acknowledge(SYS_USB_CONNECTED_ACK, seqnum);
-    usb_screens_draw(usb_screen_vps_ar);
+    if (usb_screen_draw_override)
+        usb_screen_draw_override();
+    else
+        usb_screens_draw(usb_screen_vps_ar);
     handle_usb_events(title);
 
 #if defined(USB_ENABLE_HID)

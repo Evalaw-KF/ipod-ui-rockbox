@@ -14,6 +14,7 @@
 #include "button.h"
 #include "backlight.h"
 #include "powermgmt.h"
+#include "power.h"
 #include "audio.h"
 #include "misc.h"
 #include "settings.h"
@@ -25,6 +26,7 @@
 #include "library.h"
 #include "nowplaying.h"
 #include "rbunicode.h"
+#include "usb_screen.h"
 
 #define MAX_DEPTH      8
 #define SLIDE_TICKS    (HZ * 16 / 100)    /* 160 ms */
@@ -123,6 +125,45 @@ void ui_pop(void)
         slide.leaving = &slide.popped;
     } else if (stack[depth].destroy)
         stack[depth].destroy(&stack[depth]);
+}
+
+/* Back to the main menu at once (after USB the lists may be out of date). */
+static void ui_root(void)
+{
+    end_slide();
+    while (depth > 1) {
+        depth--;
+        if (stack[depth].destroy)
+            stack[depth].destroy(&stack[depth]);
+    }
+    message = NULL;
+}
+
+/* Drawn by Rockbox's USB code while the iPod is connected (mockup design). */
+static void draw_connected(void)
+{
+    gfx_clear();
+    gfx_text_centred(50, "Connected", C_BLACK, true);
+    gfx_text_wrapped(66, "Eject the iPod on your computer before you unplug it.", 132, C_DARK);
+    gfx_update();
+}
+
+/* Warn once when the battery gets low (Rockbox itself powers off when empty). */
+static void check_battery(void)
+{
+    static bool warned = false;
+    int level = battery_level();
+    bool charging = false;
+#if CONFIG_CHARGING
+    charging = charger_inserted();
+#endif
+    if (level < 0)
+        return;
+    if (!warned && level < 10 && !charging) {
+        warned = true;
+        ui_message("Battery low");
+    } else if (warned && (level >= 15 || charging))
+        warned = false;
 }
 
 /* ---- drawing --------------------------------------------------------- */
@@ -261,10 +302,12 @@ void newui_main(void)
     global_settings.bl_filter_first_keypress = true;
     set_backlight_filter_keypress(true);
 
+    usb_screen_draw_override = draw_connected;
     ui_push(menus_main, 0);
 
     while (true) {
         library_poll();
+        check_battery();
         long now = current_tick;
         animating = step((int)(now - last), now);
         last = now;
@@ -285,7 +328,11 @@ void newui_main(void)
             continue;
 
         if (IS_SYSEVENT(btn)) {          /* USB, power-off and other system events */
-            default_event_handler(btn);
+            if (default_event_handler(btn) == SYS_USB_CONNECTED) {
+                /* USB has finished: files may have changed */
+                ui_root();
+                library_after_usb();
+            }
             continue;
         }
 

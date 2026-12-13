@@ -76,6 +76,47 @@ static void menus_music(struct ui_screen *s, int arg)
     setup_menu(s, "Music", &music_def, 4, music_select);
 }
 
+/* "Updating Library" (mockup): shown in place of the Music menu while the
+ * database is being built, and turns into the menu when it is ready. */
+static void updating_draw(struct ui_screen *s, long now)
+{
+    (void)s; (void)now;
+    char line[40];
+    int p = library_progress(line, sizeof line);
+    gfx_text_centred(48, "Updating Library", C_BLACK, true);
+    gfx_text_centred(63, line, C_DARK, false);
+    if (p >= 0) {
+        if (p > 1000) p = 1000;
+        gfx_rrect(28, 82, 104, 4, C_LIGHT, 1);
+        int w = 104 * p / 1000;
+        if (w > 0) {
+            gfx_push_clip(28, 82, w, 4);
+            gfx_rrect(28, 82, 104, 4, C_BLACK, 1);
+            gfx_pop_clip();
+        }
+    }
+}
+
+static bool updating_animating(struct ui_screen *s)
+{
+    if (library_ready()) {                 /* done: become the Music menu */
+        memset(s, 0, sizeof *s);
+        menus_music(s, 0);
+    }
+    return false;                          /* the loop redraws every second */
+}
+
+static void music_or_updating(struct ui_screen *s, int arg)
+{
+    if (library_ready()) {
+        menus_music(s, arg);
+        return;
+    }
+    ui_set_title(s, "Music");
+    s->draw = updating_draw;
+    s->animating = updating_animating;
+}
+
 /* ---- About ------------------------------------------------------------ */
 
 static const char *const about_labels[] = { "Songs", "Artists", "Albums", "Capacity", "Available", "Version" };
@@ -243,7 +284,7 @@ static void main_select(struct ui_screen *s, int i)
 {
     (void)s;
     switch (i) {
-        case 0: ui_push(menus_music, 0);           break;
+        case 0: ui_push(music_or_updating, 0);     break;
         case 1: ui_push(nowplaying_screen, 0);     break;
         case 2: library_shuffle_songs();           break;
         case 3: ui_push(menus_settings, 0);        break;
