@@ -23,6 +23,7 @@
 #include "ui.h"
 #include "newui.h"
 #include "library.h"
+#include "nowplaying.h"
 #include "rbunicode.h"
 
 #define MAX_DEPTH      8
@@ -229,6 +230,12 @@ static void handle_key(long key, bool repeat)
         case BUTTON_SELECT:
             if (!repeat && !s->list.is_static && s->select && s->list.count > 0)
                 s->select(s, s->list.sel);
+            break;
+        case BUTTON_LEFT:
+            if (!repeat) nowplaying_prev();
+            break;
+        case BUTTON_RIGHT:
+            if (!repeat) nowplaying_next();
             break;
         case BUTTON_MENU:
             if (!repeat) {

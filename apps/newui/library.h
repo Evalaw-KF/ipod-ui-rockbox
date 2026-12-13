@@ -24,4 +24,6 @@ int library_count_songs(void);
 int library_count_artists(void);
 int library_count_albums(void);
 
+void library_shuffle_songs(void);   /* play everything shuffled, show Now Playing */
+
 #endif

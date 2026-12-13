@@ -28,6 +28,9 @@
 #include "gfx.h"
 #include "ui.h"
 #include "library.h"
+#include "playlist.h"
+#include "audio.h"
+#include "nowplaying.h"
 
 /* ---- database readiness -------------------------------------------------- */
 
@@ -389,10 +392,94 @@ static struct {
     int32_t artist;
 } next;
 
+/* ---- playback ------------------------------------------------------------ */
+
+/* Replace the play queue with the songs of a list, start at row 'start'
+ * (shuffled if Shuffle is on, keeping that song first) and show Now Playing.
+ * Database songs are added by file name; playlist songs not in the database
+ * are added by their path if the file exists, otherwise skipped. */
+static void play_list(struct lib_list *l, int start, bool shuffle_all)
+{
+    struct playlist_insert_context ctx;
+    int first = 0, added = 0;
+
+    if (playlist_create(NULL, NULL) < 0) {
+        ui_message("Can't start playing");
+        return;
+    }
+    if (playlist_insert_context_create(NULL, &ctx, PLAYLIST_INSERT_LAST, false, false) < 0) {
+        playlist_insert_context_release(&ctx);   /* gives back the lock */
+        ui_message("Can't start playing");
+        return;
+    }
+    bool searching = library_ready() && tagcache_search(&tcs, tag_filename);
+    for (int i = 0; i < l->count; i++) {
+        const struct lib_entry *e = &l->e[i];
+        const char *path = NULL;
+        if (e->id >= 0 && searching &&
+            tagcache_retrieve(&tcs, e->id, tag_filename, tbuf, sizeof tbuf))
+            path = tbuf;
+        else if (e->path >= 0 && file_exists(POOL(l) + e->path))
+            path = POOL(l) + e->path;
+        if (!path)
+            continue;
+        if (i == start)
+            first = added;
+        if (playlist_insert_context_add(&ctx, path) < 0)
+            break;
+        added++;
+    }
+    if (searching)
+        tagcache_search_finish(&tcs);
+    playlist_insert_context_release(&ctx);
+
+    if (added == 0) {
+        ui_message("No songs to play");
+        return;
+    }
+    if (shuffle_all)
+        first = playlist_shuffle(current_tick, -1);
+    else if (global_settings.playlist_shuffle)
+        first = playlist_shuffle(current_tick, first);
+    nowplaying_set_shuffled(shuffle_all);
+    playlist_start(first, 0, 0);
+    ui_push(nowplaying_screen, 0);
+}
+
 static void songs_select(struct ui_screen *s, int i)
 {
-    (void)s; (void)i;
-    ui_message("Playing comes in stage 4");
+    struct lib_view *v = s->ctx;
+    if (!v || !v->list || i >= v->list->count)
+        return;
+    const struct lib_entry *e = &v->list->e[i];
+    if (e->id < 0 && (e->path < 0 || !file_exists(POOL(v->list) + e->path))) {
+        ui_message("Song not found");
+        return;
+    }
+    play_list(v->list, i, false);
+}
+
+void library_shuffle_songs(void)
+{
+    if (!library_ready()) {
+        ui_message(library_status());
+        return;
+    }
+    struct lib_query q;
+    memset(&q, 0, sizeof q);
+    q.tag = tag_title;
+    q.songs = true;
+    struct lib_list *l;
+    int h = query_load(&q, &l);
+    if (h < 0) {
+        ui_message("Can't start playing");
+        return;
+    }
+    if (l->count == 0)
+        ui_message("No music");
+    else
+        play_list(l, 0, true);
+    list_free(h);
 }
 
 static void songs_init(struct ui_screen *s, int arg)

@@ -16,6 +16,7 @@
 #include "gfx.h"
 #include "ui.h"
 #include "library.h"
+#include "nowplaying.h"
 
 /* ---- helpers for simple fixed menus ---------------------------------- */
 
@@ -243,8 +244,8 @@ static void main_select(struct ui_screen *s, int i)
     (void)s;
     switch (i) {
         case 0: ui_push(menus_music, 0);           break;
-        case 1: ui_message("Coming in stage 4");   break;
-        case 2: ui_message("Coming in stage 4");   break;
+        case 1: ui_push(nowplaying_screen, 0);     break;
+        case 2: library_shuffle_songs();           break;
         case 3: ui_push(menus_settings, 0);        break;
     }
 }
