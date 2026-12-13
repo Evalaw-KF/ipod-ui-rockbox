@@ -24,6 +24,7 @@
 #include "library.h"
 #include "nowplaying.h"
 #include "lock.h"
+#include "eq.h"
 
 /* ---- helpers for simple fixed menus ---------------------------------- */
 
@@ -58,8 +59,8 @@ static void setup_menu(struct ui_screen *s, const char *title,
 
 /* ---- Music ------------------------------------------------------------ */
 
-static const char *const music_labels[] = { "Artists", "Albums", "Songs", "Playlists" };
-static const bool music_chev[] = { true, true, true, true };
+static const char *const music_labels[] = { "Artists", "Albums", "Genres", "Songs", "Playlists" };
+static const bool music_chev[] = { true, true, true, true, true };
 static const struct menu_def music_def = { music_labels, music_chev };
 
 static void music_select(struct ui_screen *s, int i)
@@ -72,15 +73,16 @@ static void music_select(struct ui_screen *s, int i)
     switch (i) {
         case 0: ui_push(library_artists, 0);   break;
         case 1: ui_push(library_albums, 0);    break;
-        case 2: ui_push(library_all_songs, 0); break;
-        case 3: ui_push(library_playlists, 0); break;
+        case 2: ui_push(library_genres, 0);    break;
+        case 3: ui_push(library_all_songs, 0); break;
+        case 4: ui_push(library_playlists, 0); break;
     }
 }
 
 static void menus_music(struct ui_screen *s, int arg)
 {
     (void)arg;
-    setup_menu(s, "Music", &music_def, 4, music_select);
+    setup_menu(s, "Music", &music_def, 5, music_select);
 }
 
 /* "Updating Library" (mockup): shown in place of the Music menu while the
@@ -227,7 +229,7 @@ enum {
     SET_DATETIME, SET_ABOUT, SET_COUNT
 };
 static const char *const settings_labels[] = {
-    "Shuffle", "Repeat", "Backlight", "Equalizer", "Sound Check", "Sleep Timer",
+    "Shuffle", "Repeat", "Backlight", "EQ", "Sound Check", "Sleep Timer",
 #ifdef HAVE_HARDWARE_CLICK
     "Clicker",
 #endif
@@ -237,7 +239,7 @@ static const char *const settings_labels[] = {
     "Date & Time", "About"
 };
 static const bool settings_chev[] = {
-    false, false, false, false, false, false,
+    false, false, false, true, false, false,
 #ifdef HAVE_HARDWARE_CLICK
     false,
 #endif
@@ -283,7 +285,7 @@ static const char *settings_detail(struct ui_screen *s, int i, char *buf, size_t
             return buf;
         }
         case SET_EQ:
-            return global_settings.eq_enabled ? "On" : "Off";
+            return eq_preset_name();
         case SET_SOUNDCHECK:
             return global_settings.replaygain_settings.type != REPLAYGAIN_OFF ? "On" : "Off";
         case SET_SLEEP: {
@@ -599,9 +601,8 @@ static void settings_select(struct ui_screen *s, int i)
             backlight_set_timeout(global_settings.backlight_timeout);
             break;
         case SET_EQ:
-            global_settings.eq_enabled = !global_settings.eq_enabled;
-            eq_enabled_option_callback(global_settings.eq_enabled);
-            break;
+            ui_push(menus_eq, 0);
+            return;
         case SET_SOUNDCHECK:
             /* On = album gain, or track gain when shuffling (REPLAYGAIN_SHUFFLE) */
             global_settings.replaygain_settings.type =

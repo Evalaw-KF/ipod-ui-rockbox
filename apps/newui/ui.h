@@ -19,6 +19,10 @@ struct ui_list {
     bool is_static;     /* information list: no selection bar             */
     bool marquee;       /* set while drawing: selected title overflows    */
     const char *empty;  /* shown centred when count == 0 (may be NULL)    */
+    long move_t[4];     /* ticks of the last wheel moves (fast-spin test)  */
+    int  move_n;        /* moves recorded so far (saturates at 4)          */
+    long letter_until;  /* letter overlay shown until this tick (0 = off)  */
+    char letter_shown[8]; /* letter last drawn, for the debug log          */
 
     /* Row content. buf is scratch space the callback may fill and return. */
     const char *(*label)(struct ui_screen *s, int i, char *buf, size_t n);

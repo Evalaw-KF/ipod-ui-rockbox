@@ -17,6 +17,7 @@ const char *library_status(void);
 /* Screen initialisers for ui_push(). */
 void library_artists(struct ui_screen *s, int arg);
 void library_albums(struct ui_screen *s, int arg);
+void library_genres(struct ui_screen *s, int arg);
 void library_all_songs(struct ui_screen *s, int arg);
 void library_playlists(struct ui_screen *s, int arg);
 

@@ -1,8 +1,13 @@
 /* newui list widget: 18 px rows, inverted selection bar that glides between
  * rows, smooth scrolling, a scrollbar when needed, and scrolling long titles
  * on the selected row. Matches drawList() in design/mockups.html. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "strcasecmp.h"
 #include "config.h"
 #include "kernel.h"
+#include "rbunicode.h"
 #include "gfx.h"
 #include "ui.h"
 
@@ -16,6 +21,9 @@ void ui_list_init(struct ui_list *l, int count)
     l->bar_q = 0;
     l->scroll_q = 0;
     l->sel_tick = current_tick;
+    l->move_n = 0;
+    l->letter_until = 0;
+    l->letter_shown[0] = '\0';
 }
 
 static void keep_visible(struct ui_list *l)
@@ -24,6 +32,30 @@ static void keep_visible(struct ui_list *l)
         l->top = l->sel;
     if (l->sel >= l->top + UI_LIST_VISIBLE)
         l->top = l->sel - UI_LIST_VISIBLE + 1;
+}
+
+/* ---- letter jump overlay -------------------------------------------------
+ * A fast spin through a long list shows the first letter of the selected row
+ * in a box, like later iPods; it goes away LETTER_TICKS after the spin slows. */
+
+#define LETTER_MIN_ROWS 30   /* shorter lists never show it                */
+#define LETTER_TICKS    60   /* 0.6 s after the last fast step             */
+#define FAST_STEPS       4   /* this many steps ...                         */
+#define FAST_WINDOW     30   /* ... within 300 ms count as a fast spin      */
+
+static void note_move(struct ui_list *l, int delta)
+{
+    long now = current_tick;
+    bool fast = delta > 1 || delta < -1;      /* wheel acceleration engaged */
+    if (l->move_n == FAST_STEPS && now - l->move_t[0] < FAST_WINDOW)
+        fast = true;
+    for (int i = 0; i < FAST_STEPS - 1; i++)
+        l->move_t[i] = l->move_t[i + 1];
+    l->move_t[FAST_STEPS - 1] = now;
+    if (l->move_n < FAST_STEPS)
+        l->move_n++;
+    if (fast && l->count > LETTER_MIN_ROWS)
+        l->letter_until = now + LETTER_TICKS;
 }
 
 void ui_list_move(struct ui_list *l, int delta)
@@ -42,6 +74,7 @@ void ui_list_move(struct ui_list *l, int delta)
         l->sel = n;
         l->sel_tick = current_tick;
         keep_visible(l);
+        note_move(l, delta);
     }
 }
 
@@ -62,7 +95,8 @@ bool ui_list_step(struct ui_list *l, int ticks, bool motion)
 {
     bool a = ease(&l->bar_q, l->sel * UI_ROW * Q, ticks, motion);
     bool b = ease(&l->scroll_q, l->top * UI_ROW * Q, ticks, motion);
-    return a || b || (motion && l->marquee);
+    bool letter = l->letter_until && TIME_BEFORE(current_tick, l->letter_until);
+    return a || b || (motion && l->marquee) || letter;
 }
 
 static void draw_row(struct ui_screen *s, struct ui_list *l, int i, int y,
@@ -92,6 +126,64 @@ static void draw_row(struct ui_screen *s, struct ui_list *l, int i, int y,
         l->marquee = true;
     gfx_text_marquee(UI_MARGIN, y + 5, label, max_w, text, false,
                      selected && ui_motion() ? now - l->sel_tick : -1);
+}
+
+/* Base letters for U+00C0..U+017F, as the library sort uses (library.c). */
+static const char fold_table[] =
+    "aaaaaaaceeeeiiiidnoooooxouuuuytsaaaaaaaceeeeiiiidnooooo/ouuuuyty"
+    "aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkllllllllllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs";
+
+/* Index letter of a label: ignores a leading "The ", folds accents, digits
+ * and symbols become '#'. Writes a NUL-terminated UTF-8 string into out. */
+static void index_letter(const char *label, char *out)
+{
+    if (strncasecmp(label, "the ", 4) == 0 && label[4])
+        label += 4;
+    ucschar_t c = 0;
+    utf8decode((const unsigned char *)label, &c);
+    if (c >= 0xC0 && c <= 0x17F)
+        c = (unsigned char)fold_table[c - 0xC0];
+    if (c >= 'a' && c <= 'z')
+        c -= 32;
+    if (!(c >= 'A' && c <= 'Z') && c < 0x80)
+        c = '#';
+    if (c < 0x80) { out[0] = (char)c; out[1] = '\0'; }
+    else {                                   /* other scripts: as is */
+        unsigned char *e = utf8encode(c, (unsigned char *)out);
+        *e = '\0';
+    }
+}
+
+static void letter_log(const char *letter)
+{
+#ifdef SIMULATOR
+    const char *path = getenv("NEWUI_DEBUG_LOG");
+    FILE *f = path ? fopen(path, "a") : NULL;
+    if (f) { fprintf(f, "%ld letter %s\n", current_tick, letter); fclose(f); }
+#else
+    (void)letter;
+#endif
+}
+
+static void draw_letter(struct ui_screen *s, struct ui_list *l)
+{
+    char lbuf[128], letter[8];
+    index_letter(l->label(s, l->sel, lbuf, sizeof lbuf), letter);
+    if (strcmp(letter, l->letter_shown) != 0) {
+        strcpy(l->letter_shown, letter);
+        letter_log(letter);
+    }
+    bool big = gfx_big_available();
+    int tw = big ? gfx_big_width(letter) : gfx_text_width(letter, true);
+    int bw = tw + 24, bh = big ? 42 : 30;
+    if (bw < 44) bw = 44;
+    int x = (UI_W - bw) / 2, y = UI_Y0 + (UI_H - UI_Y0 - bh) / 2;
+    gfx_rrect(x - 1, y - 1, bw + 2, bh + 2, C_WHITE, 3);
+    gfx_rrect(x, y, bw, bh, C_BLACK, 3);
+    if (big)
+        gfx_big_text(x + (bw - tw) / 2, y + (bh - GFX_BIG_DIGIT_H) / 2, letter, C_WHITE);
+    else
+        gfx_text(x + (bw - tw) / 2, y + (bh - 10) / 2, letter, C_WHITE, true);
 }
 
 void ui_list_draw(struct ui_screen *s, struct ui_list *l, long now)
@@ -135,4 +227,10 @@ void ui_list_draw(struct ui_screen *s, struct ui_list *l, long now)
         int ty = ty0 + (th0 - th) * (off < max_off ? off : max_off) / max_off;
         gfx_rrect(UI_W - 4, ty, 3, th, C_BLACK, 1);
     }
+
+    if (!l->is_static && n > LETTER_MIN_ROWS && l->letter_until
+        && TIME_BEFORE(now, l->letter_until))
+        draw_letter(s, l);
+    else
+        l->letter_shown[0] = '\0';
 }

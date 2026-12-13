@@ -245,8 +245,8 @@ enum lib_sort { SORT_NAME, SORT_TRACK };
 struct lib_query {
     int tag;                  /* what to list: an artist/album tag, or tag_title */
     int nfilters;
-    int filter_tag[2];
-    int32_t filter_seek[2];
+    int filter_tag[4];
+    int32_t filter_seek[4];
     bool songs;               /* one row per song */
     enum lib_sort sort;
 };
@@ -260,6 +260,7 @@ static const char *unknown_name(int tag)
     switch (tag) {
         case tag_album: return "Unknown Album";
         case tag_title: return "Unknown Song";
+        case tag_genre: return "Unknown Genre";
         default:        return "Unknown Artist";
     }
 }
@@ -377,7 +378,7 @@ int library_count_albums(void)       /* as many as the Albums list shows */
 
 /* ---- list screens ------------------------------------------------------------ */
 
-enum view_kind { V_ARTISTS, V_ARTIST, V_ALBUMS, V_SONGS, V_PLAYLISTS };
+enum view_kind { V_ARTISTS, V_ARTIST, V_GENRES, V_GENRE, V_ALBUMS, V_SONGS, V_PLAYLISTS };
 
 struct lib_view {
     bool used;
@@ -386,6 +387,7 @@ struct lib_view {
     struct lib_list *list;    /* pinned while the screen is open */
     int extra;                /* rows above the entries ("All Songs") */
     int32_t artist;           /* filters used to open child screens */
+    int32_t genre;            /* -1: not inside a genre */
     int gen;                  /* lib_gen when loaded */
 };
 
@@ -400,6 +402,7 @@ static struct lib_view *view_new(enum view_kind kind)
             views[i].used = true;
             views[i].kind = kind;
             views[i].handle = -1;
+            views[i].genre = -1;
             views[i].gen = lib_gen;
             return &views[i];
         }
@@ -448,6 +451,8 @@ static void songs_hold(struct ui_screen *s, int i);
 static void albums_hold(struct ui_screen *s, int i);
 static void artists_hold(struct ui_screen *s, int i);
 static void artist_hold(struct ui_screen *s, int i);
+static void genres_hold(struct ui_screen *s, int i);
+static void genre_hold(struct ui_screen *s, int i);
 
 /* Set up s as a list screen over view v loaded with query q. */
 static void view_open(struct ui_screen *s, struct lib_view *v, const char *title,
@@ -487,6 +492,7 @@ static struct {
     struct lib_query q;
     char title[UI_TITLE_MAX];
     int32_t artist;
+    int32_t genre;
 } next;
 
 /* A list loaded before the database was rebuilt: its ids are out of date. */
@@ -838,29 +844,37 @@ static void songs_hold(struct ui_screen *s, int i)
     list_free(h);
 }
 
-/* An album's songs in track order (artist < 0: any artist). */
-static int load_album_songs(int32_t album, int32_t artist, struct lib_list **out)
+/* An album's songs in track order (artist, genre < 0: any). */
+static int load_album_songs(int32_t album, int32_t artist, int32_t genre, struct lib_list **out)
 {
     struct lib_query q;
     memset(&q, 0, sizeof q);
     q.tag = tag_title;
     q.songs = true;
     q.sort = SORT_TRACK;
-    q.nfilters = artist >= 0 ? 2 : 1;
-    q.filter_tag[0] = tag_album;                 q.filter_seek[0] = album;
-    q.filter_tag[1] = tag_virt_canonicalartist;  q.filter_seek[1] = artist;
+    q.filter_tag[q.nfilters] = tag_album;  q.filter_seek[q.nfilters++] = album;
+    if (artist >= 0) { q.filter_tag[q.nfilters] = tag_virt_canonicalartist; q.filter_seek[q.nfilters++] = artist; }
+    if (genre >= 0)  { q.filter_tag[q.nfilters] = tag_genre;                q.filter_seek[q.nfilters++] = genre; }
     return query_load(&q, out);
 }
 
-/* All of an artist's songs: album by album (by name), each in track order. */
-static int load_artist_songs(int32_t artist, struct lib_list **out)
+/* All of an artist's songs (within a genre if genre >= 0): album by album
+ * (by name), each in track order. */
+static int load_artist_songs(int32_t artist, int32_t genre, struct lib_list **out)
 {
-    struct lib_query sq = { .tag = tag_title, .songs = true, .nfilters = 1,
-                            .filter_tag = { tag_virt_canonicalartist },
-                            .filter_seek = { artist } };
-    struct lib_query aq = { .tag = tag_album, .nfilters = 1, .sort = SORT_NAME,
-                            .filter_tag = { tag_virt_canonicalartist },
-                            .filter_seek = { artist } };
+    struct lib_query sq, aq;
+    memset(&sq, 0, sizeof sq);
+    sq.tag = tag_title;
+    sq.songs = true;
+    aq.tag = tag_album; aq.songs = false; aq.sort = SORT_NAME; aq.nfilters = 0;
+    sq.filter_tag[0] = aq.filter_tag[0] = tag_virt_canonicalartist;
+    sq.filter_seek[0] = aq.filter_seek[0] = artist;
+    sq.nfilters = aq.nfilters = 1;
+    if (genre >= 0) {
+        sq.filter_tag[1] = aq.filter_tag[1] = tag_genre;
+        sq.filter_seek[1] = aq.filter_seek[1] = genre;
+        sq.nfilters = aq.nfilters = 2;
+    }
     int total = query_count(&sq, NULL);
     if (total < 0)
         return -1;
@@ -876,7 +890,7 @@ static int load_artist_songs(int32_t artist, struct lib_list **out)
     int blank = pool_add(l, "", 0);
     for (int i = 0; i < albums->count; i++) {
         struct lib_list *songs;
-        int sh = load_album_songs(albums->e[i].id, artist, &songs);
+        int sh = load_album_songs(albums->e[i].id, artist, genre, &songs);
         if (sh < 0)
             continue;
         for (int j = 0; j < songs->count && l->count < l->cap; j++) {
@@ -891,11 +905,53 @@ static int load_artist_songs(int32_t artist, struct lib_list **out)
     return h;
 }
 
-/* Play Next for the songs of an album (artist >= 0) or an artist (album < 0). */
-static void play_next_album(int32_t album, int32_t artist)
+/* All of a genre's songs: artist by artist (by name). */
+static int load_genre_songs(int32_t genre, struct lib_list **out)
+{
+    struct lib_query sq, aq;
+    memset(&sq, 0, sizeof sq);
+    sq.tag = tag_title; sq.songs = true;
+    sq.nfilters = 1; sq.filter_tag[0] = tag_genre; sq.filter_seek[0] = genre;
+    memset(&aq, 0, sizeof aq);
+    aq.tag = tag_virt_canonicalartist; aq.sort = SORT_NAME;
+    aq.nfilters = 1; aq.filter_tag[0] = tag_genre; aq.filter_seek[0] = genre;
+    int total = query_count(&sq, NULL);
+    if (total < 0)
+        return -1;
+    struct lib_list *artists, *l;
+    int ah = query_load(&aq, &artists);
+    if (ah < 0)
+        return -1;
+    int h = list_alloc(total + 8, 8, &l);
+    if (h < 0) {
+        list_free(ah);
+        return -1;
+    }
+    for (int i = 0; i < artists->count; i++) {
+        struct lib_list *songs;
+        int sh = load_artist_songs(artists->e[i].id, genre, &songs);
+        if (sh < 0)
+            continue;
+        for (int j = 0; j < songs->count && l->count < l->cap; j++) {
+            l->e[l->count] = songs->e[j];
+            l->count++;
+        }
+        list_free(sh);
+    }
+    list_free(ah);
+    *out = l;
+    return h;
+}
+
+/* Play Next for the songs of an album (album >= 0), an artist (album < 0,
+ * artist >= 0) or a whole genre (both < 0). genre >= 0 limits to that genre. */
+static void play_next_album(int32_t album, int32_t artist, int32_t genre)
 {
     struct lib_list *l;
-    int h = album >= 0 ? load_album_songs(album, artist, &l) : load_artist_songs(artist, &l);
+    int h;
+    if (album >= 0)       h = load_album_songs(album, artist, genre, &l);
+    else if (artist >= 0) h = load_artist_songs(artist, genre, &l);
+    else                  h = load_genre_songs(genre, &l);
     if (h < 0) {
         ui_message("Not enough memory");
         return;
@@ -934,7 +990,7 @@ static void songs_init(struct ui_screen *s, int arg)
 }
 
 static void push_songs(const char *title, int nfilters, int t0, int32_t s0,
-                       int t1, int32_t s1, enum lib_sort sort)
+                       int t1, int32_t s1, int32_t genre, enum lib_sort sort)
 {
     memset(&next.q, 0, sizeof next.q);
     next.q.tag = tag_title;
@@ -943,6 +999,11 @@ static void push_songs(const char *title, int nfilters, int t0, int32_t s0,
     next.q.nfilters = nfilters;
     next.q.filter_tag[0] = t0; next.q.filter_seek[0] = s0;
     next.q.filter_tag[1] = t1; next.q.filter_seek[1] = s1;
+    if (genre >= 0) {
+        next.q.filter_tag[nfilters] = tag_genre;
+        next.q.filter_seek[nfilters] = genre;
+        next.q.nfilters++;
+    }
     strlcpy(next.title, title, sizeof next.title);
     ui_push(songs_init, 0);
 }
@@ -952,18 +1013,18 @@ static const char *entry_name(struct lib_view *v, int i)
     return POOL(v->list) + v->list->e[i].name;
 }
 
-/* Artist > (All Songs | album) */
+/* Artist > (All Songs | album); inside a genre when v->genre >= 0 */
 static void artist_select(struct ui_screen *s, int i)
 {
     if (stale(s))
         return;
     struct lib_view *v = s->ctx;
     if (i < v->extra)
-        push_songs(s->title, 1, tag_virt_canonicalartist, v->artist, 0, 0, SORT_NAME);
+        push_songs(s->title, 1, tag_virt_canonicalartist, v->artist, 0, 0, v->genre, SORT_NAME);
     else {
         struct lib_entry *e = &v->list->e[i - v->extra];
         push_songs(entry_name(v, i - v->extra), 2, tag_virt_canonicalartist, v->artist,
-                   tag_album, e->id, SORT_TRACK);
+                   tag_album, e->id, v->genre, SORT_TRACK);
     }
 }
 
@@ -973,19 +1034,28 @@ static void artist_hold(struct ui_screen *s, int i)
         return;
     struct lib_view *v = s->ctx;
     if (i < v->extra)
-        play_next_album(-1, v->artist);                  /* All Songs */
+        play_next_album(-1, v->artist, v->genre);        /* All Songs */
     else
-        play_next_album(v->list->e[i - v->extra].id, v->artist);
+        play_next_album(v->list->e[i - v->extra].id, v->artist, v->genre);
 }
 
 static void artist_init(struct ui_screen *s, int arg)
 {
     (void)arg;
-    struct lib_query q = { .tag = tag_album, .nfilters = 1,
-                           .filter_tag = { tag_virt_canonicalartist },
-                           .filter_seek = { next.artist }, .sort = SORT_NAME };
+    struct lib_query q;
+    memset(&q, 0, sizeof q);
+    q.tag = tag_album;
+    q.sort = SORT_NAME;
+    q.nfilters = 1;
+    q.filter_tag[0] = tag_virt_canonicalartist;
+    q.filter_seek[0] = next.artist;
+    if (next.genre >= 0) {
+        q.nfilters = 2;
+        q.filter_tag[1] = tag_genre;
+        q.filter_seek[1] = next.genre;
+    }
     struct lib_view *v = view_new(V_ARTIST);
-    if (v) v->artist = next.artist;
+    if (v) { v->artist = next.artist; v->genre = next.genre; }
     view_open(s, v, next.title, &q, 1, artist_select, artist_hold);
 }
 
@@ -995,6 +1065,7 @@ static void artists_select(struct ui_screen *s, int i)
         return;
     struct lib_view *v = s->ctx;
     next.artist = v->list->e[i].id;
+    next.genre = -1;
     strlcpy(next.title, entry_name(v, i), sizeof next.title);
     ui_push(artist_init, 0);
 }
@@ -1004,7 +1075,7 @@ static void artists_hold(struct ui_screen *s, int i)
     if (stale(s))
         return;
     struct lib_view *v = s->ctx;
-    play_next_album(-1, v->list->e[i].id);
+    play_next_album(-1, v->list->e[i].id, -1);
 }
 
 void library_artists(struct ui_screen *s, int arg)
@@ -1012,6 +1083,73 @@ void library_artists(struct ui_screen *s, int arg)
     (void)arg;
     struct lib_query q = { .tag = tag_virt_canonicalartist, .sort = SORT_NAME };
     view_open(s, view_new(V_ARTISTS), "Artists", &q, 0, artists_select, artists_hold);
+}
+
+/* Genres > Genre > (All Songs | artist) > (All Songs | album) > Songs */
+static void genre_select(struct ui_screen *s, int i)
+{
+    if (stale(s))
+        return;
+    struct lib_view *v = s->ctx;
+    if (i < v->extra) {                                   /* All Songs */
+        push_songs(s->title, 1, tag_genre, v->genre, 0, 0, -1, SORT_NAME);
+        return;
+    }
+    next.artist = v->list->e[i - v->extra].id;
+    next.genre = v->genre;
+    strlcpy(next.title, entry_name(v, i - v->extra), sizeof next.title);
+    ui_push(artist_init, 0);
+}
+
+static void genre_hold(struct ui_screen *s, int i)
+{
+    if (stale(s))
+        return;
+    struct lib_view *v = s->ctx;
+    if (i < v->extra)
+        play_next_album(-1, -1, v->genre);
+    else
+        play_next_album(-1, v->list->e[i - v->extra].id, v->genre);
+}
+
+static void genre_init(struct ui_screen *s, int arg)
+{
+    (void)arg;
+    struct lib_query q;
+    memset(&q, 0, sizeof q);
+    q.tag = tag_virt_canonicalartist;
+    q.sort = SORT_NAME;
+    q.nfilters = 1;
+    q.filter_tag[0] = tag_genre;
+    q.filter_seek[0] = next.genre;
+    struct lib_view *v = view_new(V_GENRE);
+    if (v) v->genre = next.genre;
+    view_open(s, v, next.title, &q, 1, genre_select, genre_hold);
+}
+
+static void genres_select(struct ui_screen *s, int i)
+{
+    if (stale(s))
+        return;
+    struct lib_view *v = s->ctx;
+    next.genre = v->list->e[i].id;
+    strlcpy(next.title, entry_name(v, i), sizeof next.title);
+    ui_push(genre_init, 0);
+}
+
+static void genres_hold(struct ui_screen *s, int i)
+{
+    if (stale(s))
+        return;
+    struct lib_view *v = s->ctx;
+    play_next_album(-1, -1, v->list->e[i].id);
+}
+
+void library_genres(struct ui_screen *s, int arg)
+{
+    (void)arg;
+    struct lib_query q = { .tag = tag_genre, .sort = SORT_NAME };
+    view_open(s, view_new(V_GENRES), "Genres", &q, 0, genres_select, genres_hold);
 }
 
 /* All albums, one row per album + album artist, so two "Greatest Hits" by
@@ -1130,9 +1268,9 @@ static void albums_select(struct ui_screen *s, int i)
     const struct lib_entry *e = &v->list->e[i];
     if (e->artist >= 0)
         push_songs(entry_name(v, i), 2, tag_album, e->id,
-                   tag_virt_canonicalartist, e->artist, SORT_TRACK);
+                   tag_virt_canonicalartist, e->artist, -1, SORT_TRACK);
     else
-        push_songs(entry_name(v, i), 1, tag_album, e->id, 0, 0, SORT_TRACK);
+        push_songs(entry_name(v, i), 1, tag_album, e->id, 0, 0, -1, SORT_TRACK);
 }
 
 static void albums_hold(struct ui_screen *s, int i)
@@ -1141,7 +1279,7 @@ static void albums_hold(struct ui_screen *s, int i)
         return;
     struct lib_view *v = s->ctx;
     const struct lib_entry *e = &v->list->e[i];
-    play_next_album(e->id, e->artist);
+    play_next_album(e->id, e->artist, -1);
 }
 
 void library_albums(struct ui_screen *s, int arg)

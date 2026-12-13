@@ -59,6 +59,7 @@ newui/gfx.c
 newui/font_ui.c
 newui/battlog.c
 newui/lock.c
+newui/eq.c
 screens.c
 settings.c
 settings_list.c
