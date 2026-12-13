@@ -661,6 +661,13 @@ sub buildzip {
         print STDERR "No wps module present, can't do the WPS magic!\n";
     }
 
+    # newui: the lock screen's big clock font. A plain zip has no fonts except
+    # those the themes use, so convert this one here (fullzip already has it).
+    if ($bitmap && !$fonts) {
+        glob_mkdir("$temp_dir/fonts");
+        system("$ROOT/tools/convbdf -f -o \"$temp_dir/fonts/35-Adobe-Helvetica-Bold.fnt\" \"$ROOT/fonts/35-Adobe-Helvetica-Bold.bdf\" >/dev/null 2>&1");
+    }
+
     # until buildwps.pl is fixed, manually copy the classic_statusbar theme across
     mkdir "$temp_dir/wps/classic_statusbar", 0777;
     glob_copy("$ROOT/wps/classic_statusbar/*.bmp", "$temp_dir/wps/classic_statusbar");

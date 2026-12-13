@@ -29,6 +29,7 @@
 #include "rbunicode.h"
 #include "usb_screen.h"
 #include "battlog.h"
+#include "lock.h"
 
 #define MAX_DEPTH      8
 #define SLIDE_TICKS    (HZ * 16 / 100)    /* 160 ms */
@@ -36,6 +37,8 @@
 #define POWEROFF_HOLD  (2 * HZ)           /* hold Play to switch off */
 #define SELECT_HOLD    (HZ * 6 / 10)      /* hold Select: Play Next */
 #define FRAME_TICKS    2                  /* ~50 fps while animating */
+#define LOCK_TICKS     (5 * HZ)           /* Hold on this long: lock screen */
+#define HOLD_POLL      (HZ / 10)          /* watch the Hold switch this often */
 
 static struct ui_screen stack[MAX_DEPTH];
 static int depth = 0;
@@ -95,6 +98,17 @@ static void hold_message(void)
     ui_message("Hold is on");
     message_lock = true;
 }
+
+#ifdef SIMULATOR
+/* One line in the NEWUI_DEBUG_LOG file, if the reviewer asked for one. */
+static void debug_log(const char *what)
+{
+    if (getenv("NEWUI_DEBUG_LOG")) {
+        FILE *f = fopen(getenv("NEWUI_DEBUG_LOG"), "a");
+        if (f) { fprintf(f, "%ld %s\n", current_tick, what); fclose(f); }
+    }
+}
+#endif
 
 void ui_push(ui_screen_init init, int arg)
 {
@@ -194,6 +208,16 @@ static int header_battery_percent(void)
     return battery_level();
 }
 
+/* Charging bolt (while charging) and the battery, at the right edge. */
+void ui_draw_battery(int y)
+{
+#if CONFIG_CHARGING >= CHARGING_MONITOR
+    if (charging_state())
+        gfx_icon(UI_W - 28, y, &ICON_BOLT, C_BLACK);   /* x 132..136, battery at 139 */
+#endif
+    gfx_battery(UI_W - 21, y, header_battery_percent());
+}
+
 static void draw_header(const char *title)
 {
     gfx_rect(0, 0, UI_W, UI_HEADER_H, C_WHITE);
@@ -213,11 +237,7 @@ static void draw_header(const char *title)
         if (st & AUDIO_STATUS_PLAY)
             gfx_icon(8, 6, (st & AUDIO_STATUS_PAUSE) ? &ICON_PAUSE : &ICON_PLAY, C_BLACK);
     }
-#if CONFIG_CHARGING >= CHARGING_MONITOR
-    if (charging)
-        gfx_icon(UI_W - 28, 6, &ICON_BOLT, C_BLACK);   /* x 132..136, battery at 139 */
-#endif
-    gfx_battery(UI_W - 21, 6, header_battery_percent());
+    ui_draw_battery(6);
     gfx_rect(0, UI_HEADER_H, UI_W, 1, C_LIGHT);
 }
 
@@ -349,6 +369,10 @@ void newui_main(void)
     bool play_down = false, animating = false;
     bool sel_down = false, sel_long = false;   /* Select on a screen with hold_select */
     long sel_down_tick = 0;
+    /* Lock screen: shown over whatever screen is on top once Hold has been on
+     * for LOCK_TICKS without a key; the screen stack is not touched. */
+    bool hold_was = false, locked = false, poll_only = false;
+    long hold_tick = current_tick, last_draw = 0, hint_until = 0;
 
     /* Take the whole screen: no Rockbox status bar or theme. */
     FOR_NB_SCREENS(i)
@@ -386,12 +410,45 @@ void newui_main(void)
 #else
         (void)resumed; (void)boot_tick;
 #endif
+        bool hold = button_hold();
+        if (hold != hold_was) {          /* the Hold switch moved */
+            hold_was = hold;
+            hold_tick = current_tick;
+            poll_only = false;
+        }
+        if (locked && !hold) {           /* Hold off: back to the screen underneath */
+            locked = false;
+            poll_only = false;
+#ifdef SIMULATOR
+            debug_log("lock hide");
+#endif
+        } else if (!locked && hold && TIME_AFTER(current_tick, hold_tick + LOCK_TICKS)) {
+            locked = true;
+            poll_only = false;
+#ifdef SIMULATOR
+            debug_log("lock show");
+#endif
+        }
+
         long now = current_tick;
         animating = step((int)(now - last), now);
         last = now;
-        draw_frame(now);
+        if (locked)
+            animating = false;           /* it only needs a redraw every second */
+        if (!poll_only || TIME_AFTER(now, last_draw + HZ)) {
+            if (locked) {
+                lock_draw(TIME_BEFORE(now, hint_until));
+                gfx_update();
+            } else
+                draw_frame(now);
+            last_draw = now;
+        }
+        poll_only = false;
 
-        long btn = button_get_w_tmo(animating ? FRAME_TICKS : HZ);
+        /* While Hold is on, look at the switch often so that turning it off
+         * is seen at once; the screen is still only redrawn once a second. */
+        long tmo = animating ? FRAME_TICKS : (hold ? HOLD_POLL : HZ);
+        long btn = button_get_w_tmo(tmo);
         btn_data = button_get_data();
 #ifdef SIMULATOR
         if (btn != BUTTON_NONE && getenv("NEWUI_DEBUG_LOG")) {  /* simulator key log */
@@ -403,8 +460,10 @@ void newui_main(void)
             }
         }
 #endif
-        if (btn == BUTTON_NONE)
+        if (btn == BUTTON_NONE) {
+            poll_only = (tmo == HOLD_POLL);
             continue;
+        }
 
         if (IS_SYSEVENT(btn)) {          /* USB, power-off and other system events */
             if (default_event_handler(btn) == SYS_USB_CONNECTED) {
@@ -416,8 +475,14 @@ void newui_main(void)
         }
 
         if (button_hold()) {             /* Hold switch on: say so, ignore keys */
-            if (!(btn & BUTTON_REL))
-                hold_message();
+            if (!(btn & BUTTON_REL)) {
+                if (locked)              /* the lock screen shows a small hint */
+                    hint_until = current_tick + MESSAGE_TICKS;
+                else {
+                    hold_message();
+                    hold_tick = current_tick;   /* lock 5 s after the last key */
+                }
+            }
             continue;
         }
 

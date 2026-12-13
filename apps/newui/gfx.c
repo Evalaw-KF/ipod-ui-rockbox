@@ -2,6 +2,8 @@
 /* newui drawing layer. See gfx.h. */
 #include "config.h"
 #include "lcd.h"
+#include "font.h"
+#include "rbpaths.h"
 #include "kernel.h"
 #include "rbunicode.h"
 #include "gfx.h"
@@ -123,6 +125,23 @@ void gfx_battery(int x, int y, int percent)
     gfx_rect(x + 11, y, 1, 7, C_BLACK);
     gfx_rect(x + 12, y + 2, 1, 3, C_BLACK);
     gfx_rect(x + 2, y + 2, (8 * percent + 50) / 100, 3, percent < 20 ? C_DARK : C_BLACK);
+}
+
+/* Progress-style bar (the Now Playing and lock screen progress). */
+int gfx_bar(int x, int y, int w, int h, long num, long den)
+{
+    int r = h > 2 ? 1 : 0;
+    gfx_rrect(x, y, w, h, C_LIGHT, r);
+    if (den <= 0) den = 1;
+    if (num < 0) num = 0;
+    if (num > den) num = den;
+    int fw = (int)((w * num + den / 2) / den);
+    if (fw > 0) {
+        gfx_push_clip(x, y, fw, h);
+        gfx_rrect(x, y, w, h, C_BLACK, r);
+        gfx_pop_clip();
+    }
+    return x + fw;
 }
 
 /* ---- icons (copied from the mockup) ---------------------------------- */
@@ -320,4 +339,46 @@ void gfx_text_wrapped(int y, const char *s, int max_w, int c)
         p += best;
         while (*p == ' ') p++;
     }
+}
+
+/* ---- big font (Rockbox .fnt, lock screen clock) ------------------------ */
+
+#define BIG_FONT_FILE  ROCKBOX_DIR "/fonts/35-Adobe-Helvetica-Bold.fnt"
+static int big_font = -2;               /* -2: not tried yet, -1: not available */
+
+bool gfx_big_available(void)
+{
+    if (big_font == -2) {               /* load once, on the first lock */
+        big_font = font_load(BIG_FONT_FILE);
+        if (big_font < 0)
+            big_font = -1;
+    }
+    return big_font >= 0;
+}
+
+int gfx_big_width(const char *s)
+{
+    int w = 0, h = 0;
+    if (gfx_big_available())
+        font_getstringsize((const unsigned char *)s, &w, &h, big_font);
+    return w;
+}
+
+/* Draws with a viewport of its own so the font and "foreground only" mode do
+ * not leak into the pixel-font drawing. The clip is not applied. */
+void gfx_big_text(int x, int y, const char *s, int c)
+{
+    if (!gfx_big_available())
+        return;
+    struct viewport vp;
+    memset(&vp, 0, sizeof vp);
+    vp.width = LCD_WIDTH;
+    vp.height = LCD_HEIGHT;
+    vp.font = big_font;
+    vp.drawmode = DRMODE_FG;
+    vp.fg_pattern = lcd_level[c & 3];
+    vp.bg_pattern = LCD_WHITE;
+    lcd_set_viewport(&vp);
+    lcd_putsxy(x + origin_x, y - GFX_BIG_DIGIT_TOP, (const unsigned char *)s);
+    lcd_set_viewport(NULL);             /* restores the foreground gfx last set */
 }

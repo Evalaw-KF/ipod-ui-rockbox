@@ -67,23 +67,6 @@ static bool active(void)
     return audio_status() & AUDIO_STATUS_PLAY;     /* playing or paused */
 }
 
-/* Progress-style bar: light track, black fill up to f (0..num/den). */
-static int bar(int x, int y, int w, int h, long num, long den)
-{
-    int r = h > 2 ? 1 : 0;
-    gfx_rrect(x, y, w, h, C_LIGHT, r);
-    if (den <= 0) den = 1;
-    if (num < 0) num = 0;
-    if (num > den) num = den;
-    int fw = (int)((w * num + den / 2) / den);
-    if (fw > 0) {
-        gfx_push_clip(x, y, fw, h);
-        gfx_rrect(x, y, w, h, C_BLACK, r);
-        gfx_pop_clip();
-    }
-    return x + fw;
-}
-
 static void fmt_time(char *buf, size_t n, long ms)
 {
     long s = ms < 0 ? 0 : ms / 1000;
@@ -172,7 +155,7 @@ static void np_draw(struct ui_screen *s, long now)
     if (np.mode == NP_VOLUME) {
         gfx_icon(L, 94, &IC_SPKLO, C_BLACK);
         gfx_icon(R - 7, 94, &IC_SPKHI, C_BLACK);
-        bar(L + 8, 96, CW - 19, 4, global_status.volume - volume_min(),
+        gfx_bar(L + 8, 96, CW - 19, 4, global_status.volume - volume_min(),
             volume_max() - volume_min());
         return;
     }
@@ -180,7 +163,7 @@ static void np_draw(struct ui_screen *s, long now)
     long len = id3->length;
     long pos = np.mode == NP_SCRUB ? np.scrub_ms : (long)id3->elapsed;
     if (pos > len) pos = len;
-    int kx = bar(L, 96, CW, 4, pos, len);
+    int kx = gfx_bar(L, 96, CW, 4, pos, len);
     if (np.mode == NP_SCRUB) {                       /* the scrub knob */
         int x = kx < L + 1 ? L + 1 : (kx > R - 2 ? R - 2 : kx);
         gfx_rect(x - 1, 93, 3, 10, C_WHITE);

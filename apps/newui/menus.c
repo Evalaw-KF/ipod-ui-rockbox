@@ -14,6 +14,7 @@
 #include "backlight.h"
 #include "lcd.h"
 #include "settings.h"
+#include "timefuncs.h"
 #include "playlist.h"
 #include "misc.h"
 #include "mv.h"
@@ -22,6 +23,7 @@
 #include "ui.h"
 #include "library.h"
 #include "nowplaying.h"
+#include "lock.h"
 
 /* ---- helpers for simple fixed menus ---------------------------------- */
 
@@ -222,7 +224,7 @@ enum {
 #ifdef HAVE_LCD_CONTRAST
     SET_CONTRAST,
 #endif
-    SET_ABOUT, SET_COUNT
+    SET_DATETIME, SET_ABOUT, SET_COUNT
 };
 static const char *const settings_labels[] = {
     "Shuffle", "Repeat", "Backlight", "Equalizer", "Sound Check", "Sleep Timer",
@@ -232,7 +234,7 @@ static const char *const settings_labels[] = {
 #ifdef HAVE_LCD_CONTRAST
     "Contrast",
 #endif
-    "About"
+    "Date & Time", "About"
 };
 static const bool settings_chev[] = {
     false, false, false, false, false, false,
@@ -242,7 +244,7 @@ static const bool settings_chev[] = {
 #ifdef HAVE_LCD_CONTRAST
     true,
 #endif
-    true
+    true, true
 };
 static const struct menu_def settings_def = { settings_labels, settings_chev };
 
@@ -306,6 +308,13 @@ static const char *settings_detail(struct ui_screen *s, int i, char *buf, size_t
             return buf;
         }
 #endif
+        case SET_DATETIME: {
+            struct tm *tm = get_time();
+            if (!clock_is_set(tm))
+                return "Not set";
+            clock_text(buf, n, tm);
+            return buf;
+        }
     }
     return NULL;
 }
@@ -409,6 +418,165 @@ static void menus_contrast(struct ui_screen *s, int arg)
 }
 #endif
 
+/* ---- Date & Time -------------------------------------------------------- */
+
+/* A list of the fields. Select on Hour..Year edits it: the wheel changes the
+ * value (it wraps), Select or Menu ends the edit and writes the clock. The
+ * rows show the live clock until an edit starts. The last row, Clock, toggles
+ * 24-hour / 12-hour at once. */
+enum { DT_HOUR, DT_MINUTE, DT_DAY, DT_MONTH, DT_YEAR, DT_FORMAT, DT_COUNT };
+static const char *const dt_labels[] = { "Hour", "Minute", "Day", "Month", "Year", "Clock" };
+static const struct menu_def dt_def = { dt_labels, NULL };
+
+static struct {
+    int field;        /* row being edited, -1 = none */
+    int value;        /* its new value (Month 1..12, Year 2020..2099) */
+} dt = { -1, 0 };
+
+/* The RTC, or a starting point if it has never been set. */
+static void dt_now(struct tm *tm)
+{
+    *tm = *get_time();
+    if (!clock_is_set(tm)) {
+        tm->tm_year = 2026 - 1900;
+        tm->tm_mon = 0;
+        tm->tm_mday = 1;
+        tm->tm_hour = tm->tm_min = tm->tm_sec = 0;
+    }
+}
+
+static int dt_value(const struct tm *tm, int field)
+{
+    switch (field) {
+        case DT_HOUR:   return tm->tm_hour;
+        case DT_MINUTE: return tm->tm_min;
+        case DT_DAY:    return tm->tm_mday;
+        case DT_MONTH:  return tm->tm_mon + 1;
+        default:        return tm->tm_year + 1900;
+    }
+}
+
+static void dt_range(const struct tm *tm, int field, int *lo, int *hi)
+{
+    switch (field) {
+        case DT_HOUR:   *lo = 0;  *hi = 23; break;
+        case DT_MINUTE: *lo = 0;  *hi = 59; break;
+        case DT_DAY:    *lo = 1;  *hi = clock_days_in_month(tm->tm_year + 1900, tm->tm_mon + 1); break;
+        case DT_MONTH:  *lo = 1;  *hi = 12; break;
+        default:        *lo = CLOCK_MIN_YEAR; *hi = CLOCK_MAX_YEAR; break;
+    }
+}
+
+/* End an edit: apply the field to the clock as it is now (so the seconds
+ * go on counting while editing) and write it. Hour and minute restart the
+ * seconds at 0. */
+static void dt_commit(void)
+{
+    if (dt.field < 0)
+        return;
+    struct tm tm;
+    dt_now(&tm);
+    switch (dt.field) {
+        case DT_HOUR:   tm.tm_hour = dt.value; tm.tm_sec = 0; break;
+        case DT_MINUTE: tm.tm_min = dt.value;  tm.tm_sec = 0; break;
+        case DT_DAY:    tm.tm_mday = dt.value; break;
+        case DT_MONTH:  tm.tm_mon = dt.value - 1; break;
+        case DT_YEAR:   tm.tm_year = dt.value - 1900; break;
+    }
+    int dim = clock_days_in_month(tm.tm_year + 1900, tm.tm_mon + 1);
+    if (tm.tm_mday > dim)                /* 31 Jan -> Feb, or 29 Feb -> a common year */
+        tm.tm_mday = dim;
+    tm.tm_wday = clock_weekday(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+    tm.tm_yday = 0;                      /* not used by the RTC */
+    tm.tm_isdst = -1;
+    set_time(&tm);                       /* fails only for values we do not produce */
+    dt.field = -1;
+}
+
+static const char *dt_detail(struct ui_screen *s, int i, char *buf, size_t n)
+{
+    (void)s;
+    struct tm tm;
+    dt_now(&tm);
+    if (i == DT_FORMAT)
+        return global_settings.timeformat == 1 ? "12-hour" : "24-hour";
+    bool editing = dt.field == i;
+    int v = editing ? dt.value : dt_value(&tm, i);
+    char val[24];
+    switch (i) {
+        case DT_HOUR:
+            if (global_settings.timeformat == 1)
+                snprintf(val, sizeof val, "%d %s", v % 12 ? v % 12 : 12, v < 12 ? "AM" : "PM");
+            else
+                snprintf(val, sizeof val, "%02d", v);
+            break;
+        case DT_MINUTE: snprintf(val, sizeof val, "%02d", v); break;
+        case DT_MONTH:  snprintf(val, sizeof val, "%s", clock_month_name(v)); break;
+        default:        snprintf(val, sizeof val, "%d", v); break;
+    }
+    if (editing)
+        snprintf(buf, n, "< %s >", val);     /* the wheel changes it */
+    else
+        snprintf(buf, n, "%s", val);
+    return buf;
+}
+
+static void dt_select(struct ui_screen *s, int i)
+{
+    (void)s;
+    if (i == DT_FORMAT) {
+        global_settings.timeformat = global_settings.timeformat == 1 ? 0 : 1;
+        settings_save();
+        return;
+    }
+    struct tm tm;
+    dt_now(&tm);
+    dt.field = i;
+    dt.value = dt_value(&tm, i);
+}
+
+static bool dt_key(struct ui_screen *s, long key, bool repeat)
+{
+    (void)s;
+    if (dt.field < 0)
+        return false;                        /* normal list handling */
+    switch (key) {
+        case BUTTON_SCROLL_FWD:
+        case BUTTON_SCROLL_BACK: {
+            struct tm tm;
+            dt_now(&tm);
+            int lo, hi;
+            dt_range(&tm, dt.field, &lo, &hi);
+            int span = hi - lo + 1;
+            int v = (dt.value - lo + (key == BUTTON_SCROLL_FWD ? 1 : -1) * ui_wheel_steps(true)) % span;
+            dt.value = lo + (v < 0 ? v + span : v);        /* wraps around */
+            return true;
+        }
+        case BUTTON_SELECT:
+        case BUTTON_MENU:
+            if (!repeat)
+                dt_commit();                 /* leave edit mode, stay on this screen */
+            return true;
+    }
+    return true;                             /* other keys do nothing while editing */
+}
+
+static void dt_destroy(struct ui_screen *s)
+{
+    (void)s;
+    dt_commit();                             /* e.g. USB connected mid-edit */
+}
+
+static void menus_datetime(struct ui_screen *s, int arg)
+{
+    (void)arg;
+    setup_menu(s, "Date & Time", &dt_def, DT_COUNT, dt_select);
+    s->list.detail = dt_detail;
+    s->key = dt_key;
+    s->destroy = dt_destroy;
+    dt.field = -1;
+}
+
 static void settings_select(struct ui_screen *s, int i)
 {
     (void)s;
@@ -459,6 +627,9 @@ static void settings_select(struct ui_screen *s, int i)
             ui_push(menus_contrast, 0);
             return;
 #endif
+        case SET_DATETIME:
+            ui_push(menus_datetime, 0);
+            return;
         case SET_ABOUT:
             ui_push(menus_about, 0);
             return;

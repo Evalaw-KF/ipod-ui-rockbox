@@ -65,6 +65,7 @@ void ui_set_title(struct ui_screen *s, const char *title); /* UTF-8 safe copy */
 void ui_redraw(void);                        /* request a fresh frame    */
 bool ui_motion(void);                        /* motion switched on?      */
 int  ui_wheel_steps(bool accel);             /* steps for this wheel event */
+void ui_draw_battery(int y);                 /* charging bolt + battery, top right */
 
 /* ---- screens defined elsewhere -------------------------------------- */
 
