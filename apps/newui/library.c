@@ -1016,6 +1016,13 @@ static bool playlist_line(char *line, const char *m3u_path, char *out, size_t n)
     for (char *c = p; *c; c++)
         if (*c == '\\') *c = '/';                          /* Windows paths */
     if (p[1] == ':' && p[2] == '/') p += 2;                /* "C:/..." */
+    /* Rockbox's own playlists name the drive: "/<HDD0>/Music/...". The
+     * iPod has one drive, so drop a "/<...>" first part. */
+    if (p[0] == '/' && p[1] == '<') {
+        char *close = strchr(p, '>');
+        if (close && close[1] == '/')
+            p = close + 1;
+    }
     if (*p == '/')
         strlcpy(out, p, n);
     else {                                                 /* relative to the .m3u */
