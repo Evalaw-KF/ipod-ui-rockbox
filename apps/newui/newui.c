@@ -34,6 +34,7 @@
 #define SLIDE_TICKS    (HZ * 16 / 100)    /* 160 ms */
 #define MESSAGE_TICKS  (HZ * 14 / 10)     /* 1.4 s  */
 #define POWEROFF_HOLD  (2 * HZ)           /* hold Play to switch off */
+#define SELECT_HOLD    (HZ * 6 / 10)      /* hold Select: Play Next */
 #define FRAME_TICKS    2                  /* ~50 fps while animating */
 
 static struct ui_screen stack[MAX_DEPTH];
@@ -335,10 +336,19 @@ static void handle_key(long key, bool repeat)
     }
 }
 
+/* Select held on a list row: the screen's long-press action, if it has one. */
+static void do_hold_select(struct ui_screen *s)
+{
+    if (s->hold_select && !s->list.is_static && s->list.count > 0)
+        s->hold_select(s, s->list.sel);
+}
+
 void newui_main(void)
 {
     long play_down_tick = 0, last = current_tick;
     bool play_down = false, animating = false;
+    bool sel_down = false, sel_long = false;   /* Select on a screen with hold_select */
+    long sel_down_tick = 0;
 
     /* Take the whole screen: no Rockbox status bar or theme. */
     FOR_NB_SCREENS(i)
@@ -438,6 +448,39 @@ void newui_main(void)
                 }
             }
             continue;
+        }
+#ifdef SIMULATOR
+        /* The reviewer's tools cannot hold a key: 'n' stands for "hold Select"
+         * (key_to_button() in uisimulator/buttonmap/ipod.c gives Select+Menu). */
+        if (key == (BUTTON_SELECT | BUTTON_MENU)) {
+            if (!rel && !rep)
+                do_hold_select(top());
+            continue;
+        }
+#endif
+        if (key == BUTTON_SELECT) {      /* tap = select (on release), hold = hold_select */
+            struct ui_screen *s = top();
+            if (!rel && !rep && s->hold_select) {
+                sel_down = true;
+                sel_long = false;
+                sel_down_tick = current_tick;
+                continue;
+            }
+            if (!rel && !rep)
+                sel_down = false;        /* a fresh press on another screen */
+            if (sel_down) {
+                if (rep) {
+                    if (!sel_long && TIME_AFTER(current_tick, sel_down_tick + SELECT_HOLD)) {
+                        sel_long = true;
+                        do_hold_select(s);
+                    }
+                } else if (rel) {
+                    sel_down = false;
+                    if (!sel_long)
+                        handle_key(BUTTON_SELECT, false);
+                }
+                continue;
+            }
         }
         if (nowplaying_skip_key(key, rep, rel))   /* Left / Right */
             continue;

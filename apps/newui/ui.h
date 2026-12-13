@@ -45,6 +45,9 @@ struct ui_screen {
     bool (*animating)(struct ui_screen *s);
     /* Called when Select is pressed on a list row. */
     void (*select)(struct ui_screen *s, int i);
+    /* Optional: Select held ~0.6 s on a list row ("Play Next"). When set, the
+     * short press acts when Select is released, and not after a long press. */
+    void (*hold_select)(struct ui_screen *s, int i);
     /* Optional custom key handling; return true if the key was used. */
     bool (*key)(struct ui_screen *s, long key, bool repeat);
     /* Optional: free what the screen holds, after it has slid away. */

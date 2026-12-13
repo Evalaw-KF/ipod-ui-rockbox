@@ -59,6 +59,9 @@ int key_to_button(int keyboard_button)
         case SDLK_RETURN:
             new_btn = BUTTON_SELECT;
             break;
+        case SDLK_n:    /* ipod-ui: stands for "hold Select" (see newui.c) */
+            new_btn = BUTTON_SELECT|BUTTON_MENU;
+            break;
         case SDLK_ESCAPE:
         case SDLK_BACKSPACE:
         case SDLK_KP_PERIOD:

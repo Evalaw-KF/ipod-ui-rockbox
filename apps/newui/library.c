@@ -416,12 +416,17 @@ static void view_destroy(struct ui_screen *s)
     }
 }
 
+/* Smart lists, the first rows of the Playlists screen. */
+enum smart_kind { SMART_ADDED, SMART_MOST, SMART_RECENT, SMART_COUNT };
+static const char *const smart_names[SMART_COUNT] =
+    { "Recently Added", "Most Played", "Recently Played" };
+
 static const char *view_label(struct ui_screen *s, int i, char *buf, size_t n)
 {
     (void)buf; (void)n;
     struct lib_view *v = s->ctx;
     if (i < v->extra)
-        return "All Songs";
+        return v->kind == V_PLAYLISTS ? smart_names[i] : "All Songs";
     return POOL(v->list) + v->list->e[i - v->extra].name;
 }
 
@@ -439,15 +444,22 @@ static void open_failed(struct ui_screen *s)
     s->list.empty = library_ready() ? "Not enough memory" : library_status();
 }
 
+static void songs_hold(struct ui_screen *s, int i);
+static void albums_hold(struct ui_screen *s, int i);
+static void artists_hold(struct ui_screen *s, int i);
+static void artist_hold(struct ui_screen *s, int i);
+
 /* Set up s as a list screen over view v loaded with query q. */
 static void view_open(struct ui_screen *s, struct lib_view *v, const char *title,
                       const struct lib_query *q, int extra,
-                      void (*select)(struct ui_screen *, int))
+                      void (*select)(struct ui_screen *, int),
+                      void (*hold)(struct ui_screen *, int))
 {
     ui_set_title(s, title);
     s->ctx = v;
     s->destroy = view_destroy;
     s->select = select;
+    s->hold_select = hold;
     ui_list_init(&s->list, 0);
     s->list.label = view_label;
     s->list.chevron = view_chevron;
@@ -511,6 +523,7 @@ static struct {
     int count, next;       /* songs in the source, next one to queue */
     int rot;               /* list row of the first song, or -1 if shuffled */
     int gen;               /* lib_gen when made */
+    int inserted;          /* songs added by Play Next since: not part of the source */
 } src = { .handle = -1 };
 
 static void src_free(void)
@@ -518,6 +531,7 @@ static void src_free(void)
     if (src.handle > 0)
         core_free(src.handle);
     src.handle = -1;
+    src.inserted = 0;
 }
 
 /* Queue up to n more songs from the source. Returns how many were added. */
@@ -563,9 +577,13 @@ bool library_queue_position(int *pos, int *total)
 {
     if (src.handle < 0 || src.gen != lib_gen)
         return false;
+    /* Play Next puts extra songs into the queue: they count in both numbers,
+     * so the position stays between 1 and the total. */
+    int n = src.count + src.inserted;
     int i = playlist_get_display_index() - 1;
-    *total = src.count;
-    *pos = (src.rot >= 0 ? (i + src.rot) % src.count : i) + 1;
+    if (i < 0) i = 0;
+    *total = n;
+    *pos = (src.rot >= 0 ? (i + src.rot) % n : (i < n ? i : n - 1)) + 1;
     return true;
 }
 
@@ -724,6 +742,168 @@ static void songs_select(struct ui_screen *s, int i)
     play_list(v->list, i, false);
 }
 
+/* ---- Play Next (hold Select) ------------------------------------------------ */
+
+/* Insert the songs of l, in order, right after the current song. Returns how
+ * many were added. The caller holds the insert context. */
+static int next_add_list(struct playlist_insert_context *ctx, struct lib_list *l)
+{
+    int added = 0;
+    bool searching = library_ready() && tagcache_search(&tcs, tag_filename);
+    for (int i = 0; i < l->count; i++) {
+        const struct lib_entry *e = &l->e[i];
+        const char *path = NULL;
+        if (e->id >= 0 && searching &&
+            tagcache_retrieve(&tcs, e->id, tag_filename, tbuf, sizeof tbuf))
+            path = tbuf;
+        else if (e->path >= 0 && file_exists(POOL(l) + e->path))
+            path = POOL(l) + e->path;
+        if (!path)
+            continue;
+        if (playlist_insert_context_add(ctx, path) < 0)
+            break;
+        added++;
+    }
+    if (searching)
+        tagcache_search_finish(&tcs);
+    return added;
+}
+
+/* Play the songs of l after the current song; if nothing is playing, play
+ * them instead (from the first). Songs from Play Next are not part of a big
+ * list's source (src), so its later songs are still topped up after them. */
+static void play_next(struct lib_list *l)
+{
+    if (l->count == 0) {
+        ui_message("No songs to play");
+        return;
+    }
+    long t0 = current_tick;
+    if (!(audio_status() & AUDIO_STATUS_PLAY) || playlist_amount() == 0) {
+        ui_message("Playing");
+        play_list(l, 0, false);
+        return;
+    }
+    struct playlist_insert_context ctx;
+    int added = 0;
+    if (playlist_insert_context_create(NULL, &ctx, PLAYLIST_INSERT_FIRST, false, false) >= 0)
+        added = next_add_list(&ctx, l);
+    playlist_insert_context_release(&ctx);      /* also after a failed create */
+    LIB_TIME("play next", t0, added);
+    if (added == 0) {
+        ui_message("Can't add songs");
+        return;
+    }
+    if (src.handle >= 0 && src.gen == lib_gen)
+        src.inserted += added;
+    ui_message("Playing Next");
+}
+
+/* A one-song list copied from row i of src. */
+static int single_list(const struct lib_list *src, int i, struct lib_list **out)
+{
+    const struct lib_entry *e = &src->e[i];
+    const char *path = e->path >= 0 ? POOL(src) + e->path : NULL;
+    struct lib_list *l;
+    int h = list_alloc(1, (path ? strlen(path) : 0) + 4, &l);
+    if (h < 0)
+        return -1;
+    l->e[0] = *e;
+    l->e[0].name = pool_add(l, "", 0);
+    l->e[0].path = path ? pool_add(l, path, strlen(path)) : -1;
+    l->count = 1;
+    *out = l;
+    return h;
+}
+
+static void songs_hold(struct ui_screen *s, int i)
+{
+    if (stale(s))
+        return;
+    struct lib_view *v = s->ctx;
+    if (!v || !v->list || i >= v->list->count)
+        return;
+    const struct lib_entry *e = &v->list->e[i];
+    if (e->id < 0 && (e->path < 0 || !file_exists(POOL(v->list) + e->path))) {
+        ui_message("Song not found");
+        return;
+    }
+    struct lib_list *one;
+    int h = single_list(v->list, i, &one);
+    if (h < 0) {
+        ui_message("Not enough memory");
+        return;
+    }
+    play_next(one);
+    list_free(h);
+}
+
+/* An album's songs in track order (artist < 0: any artist). */
+static int load_album_songs(int32_t album, int32_t artist, struct lib_list **out)
+{
+    struct lib_query q;
+    memset(&q, 0, sizeof q);
+    q.tag = tag_title;
+    q.songs = true;
+    q.sort = SORT_TRACK;
+    q.nfilters = artist >= 0 ? 2 : 1;
+    q.filter_tag[0] = tag_album;                 q.filter_seek[0] = album;
+    q.filter_tag[1] = tag_virt_canonicalartist;  q.filter_seek[1] = artist;
+    return query_load(&q, out);
+}
+
+/* All of an artist's songs: album by album (by name), each in track order. */
+static int load_artist_songs(int32_t artist, struct lib_list **out)
+{
+    struct lib_query sq = { .tag = tag_title, .songs = true, .nfilters = 1,
+                            .filter_tag = { tag_virt_canonicalartist },
+                            .filter_seek = { artist } };
+    struct lib_query aq = { .tag = tag_album, .nfilters = 1, .sort = SORT_NAME,
+                            .filter_tag = { tag_virt_canonicalartist },
+                            .filter_seek = { artist } };
+    int total = query_count(&sq, NULL);
+    if (total < 0)
+        return -1;
+    struct lib_list *albums, *l;
+    int ah = query_load(&aq, &albums);
+    if (ah < 0)
+        return -1;
+    int h = list_alloc(total + 8, 8, &l);
+    if (h < 0) {
+        list_free(ah);
+        return -1;
+    }
+    int blank = pool_add(l, "", 0);
+    for (int i = 0; i < albums->count; i++) {
+        struct lib_list *songs;
+        int sh = load_album_songs(albums->e[i].id, artist, &songs);
+        if (sh < 0)
+            continue;
+        for (int j = 0; j < songs->count && l->count < l->cap; j++) {
+            l->e[l->count] = songs->e[j];
+            l->e[l->count].name = blank;
+            l->count++;
+        }
+        list_free(sh);
+    }
+    list_free(ah);
+    *out = l;
+    return h;
+}
+
+/* Play Next for the songs of an album (artist >= 0) or an artist (album < 0). */
+static void play_next_album(int32_t album, int32_t artist)
+{
+    struct lib_list *l;
+    int h = album >= 0 ? load_album_songs(album, artist, &l) : load_artist_songs(artist, &l);
+    if (h < 0) {
+        ui_message("Not enough memory");
+        return;
+    }
+    play_next(l);
+    list_free(h);
+}
+
 void library_shuffle_songs(void)
 {
     if (!library_ready()) {
@@ -750,7 +930,7 @@ void library_shuffle_songs(void)
 static void songs_init(struct ui_screen *s, int arg)
 {
     (void)arg;
-    view_open(s, view_new(V_SONGS), next.title, &next.q, 0, songs_select);
+    view_open(s, view_new(V_SONGS), next.title, &next.q, 0, songs_select, songs_hold);
 }
 
 static void push_songs(const char *title, int nfilters, int t0, int32_t s0,
@@ -787,6 +967,17 @@ static void artist_select(struct ui_screen *s, int i)
     }
 }
 
+static void artist_hold(struct ui_screen *s, int i)
+{
+    if (stale(s))
+        return;
+    struct lib_view *v = s->ctx;
+    if (i < v->extra)
+        play_next_album(-1, v->artist);                  /* All Songs */
+    else
+        play_next_album(v->list->e[i - v->extra].id, v->artist);
+}
+
 static void artist_init(struct ui_screen *s, int arg)
 {
     (void)arg;
@@ -795,7 +986,7 @@ static void artist_init(struct ui_screen *s, int arg)
                            .filter_seek = { next.artist }, .sort = SORT_NAME };
     struct lib_view *v = view_new(V_ARTIST);
     if (v) v->artist = next.artist;
-    view_open(s, v, next.title, &q, 1, artist_select);
+    view_open(s, v, next.title, &q, 1, artist_select, artist_hold);
 }
 
 static void artists_select(struct ui_screen *s, int i)
@@ -808,11 +999,19 @@ static void artists_select(struct ui_screen *s, int i)
     ui_push(artist_init, 0);
 }
 
+static void artists_hold(struct ui_screen *s, int i)
+{
+    if (stale(s))
+        return;
+    struct lib_view *v = s->ctx;
+    play_next_album(-1, v->list->e[i].id);
+}
+
 void library_artists(struct ui_screen *s, int arg)
 {
     (void)arg;
     struct lib_query q = { .tag = tag_virt_canonicalartist, .sort = SORT_NAME };
-    view_open(s, view_new(V_ARTISTS), "Artists", &q, 0, artists_select);
+    view_open(s, view_new(V_ARTISTS), "Artists", &q, 0, artists_select, artists_hold);
 }
 
 /* All albums, one row per album + album artist, so two "Greatest Hits" by
@@ -936,11 +1135,20 @@ static void albums_select(struct ui_screen *s, int i)
         push_songs(entry_name(v, i), 1, tag_album, e->id, 0, 0, SORT_TRACK);
 }
 
+static void albums_hold(struct ui_screen *s, int i)
+{
+    if (stale(s))
+        return;
+    struct lib_view *v = s->ctx;
+    const struct lib_entry *e = &v->list->e[i];
+    play_next_album(e->id, e->artist);
+}
+
 void library_albums(struct ui_screen *s, int arg)
 {
     (void)arg;
     struct lib_view *v = view_new(V_ALBUMS);
-    view_open(s, v, "Albums", NULL, 0, albums_select);   /* sets up the screen */
+    view_open(s, v, "Albums", NULL, 0, albums_select, albums_hold);   /* sets up the screen */
     if (!v)
         return;
     long t0 = current_tick;
@@ -958,7 +1166,7 @@ void library_all_songs(struct ui_screen *s, int arg)
 {
     (void)arg;
     struct lib_query q = { .tag = tag_title, .songs = true, .sort = SORT_NAME };
-    view_open(s, view_new(V_SONGS), "Songs", &q, 0, songs_select);
+    view_open(s, view_new(V_SONGS), "Songs", &q, 0, songs_select, songs_hold);
 }
 
 /* ---- playlists (.m3u / .m3u8 files) --------------------------------------------- */
@@ -1200,6 +1408,7 @@ static void playlist_songs_init(struct ui_screen *s, int arg)
     s->ctx = v;
     s->destroy = view_destroy;
     s->select = songs_select;
+    s->hold_select = songs_hold;
     ui_list_init(&s->list, 0);
     s->list.label = view_label;
     s->list.chevron = view_chevron;
@@ -1217,9 +1426,152 @@ static void playlist_songs_init(struct ui_screen *s, int arg)
     s->list.empty = "Empty playlist";
 }
 
+/* ---- smart lists (Recently Added, Most Played, Recently Played) ---------------- */
+
+#define SMART_MAX 100
+
+struct smart_item {
+    uint32_t k1, k2;          /* sort keys, highest first: k1, then k2 */
+    int32_t id;
+};
+static struct smart_item smart_top[SMART_MAX];   /* the best so far, best first */
+
+static bool smart_better(uint32_t k1, uint32_t k2, const struct smart_item *b)
+{
+    return k1 > b->k1 || (k1 == b->k1 && k2 > b->k2);
+}
+
+static uint32_t smart_num(int tag)
+{
+    long v = tagcache_get_numeric(&tcs, tag);
+    return v < 0 ? 0 : (uint32_t)v;
+}
+
+/* One pass over every song keeps the best SMART_MAX in smart_top (an
+ * insertion into a sorted array of 100: no sort of the whole library).
+ *   Recently Added:  newest commit of the database first, then newest file
+ *                    date. A song found when the library was first built has
+ *                    commit 0; one found by a later update (after USB) has a
+ *                    higher commit, so those come first. The file date breaks
+ *                    ties, and orders the first build.
+ *   Most Played:     play count, then most recently played.
+ *   Recently Played: last played (a counter that rises with every play). */
+static int load_smart(int kind, struct lib_list **out)
+{
+    struct lib_query q = { .tag = tag_title, .songs = true };
+    int n = 0;
+
+    if (!library_ready() || !query_start(&q))
+        return -1;
+    while (tagcache_get_next(&tcs, tbuf, sizeof tbuf)) {
+        uint32_t k1, k2 = 0;
+        if (kind == SMART_ADDED) {
+            k1 = smart_num(tag_commitid);
+            k2 = smart_num(tag_mtime);
+        } else if (kind == SMART_MOST) {
+            k1 = smart_num(tag_playcount);
+            if (k1 == 0)
+                continue;
+            k2 = smart_num(tag_lastplayed);
+        } else {
+            /* The very first play gets lastplayed 0, so "played" is the count. */
+            if (smart_num(tag_playcount) == 0)
+                continue;
+            k1 = smart_num(tag_lastplayed);
+        }
+        int pos;
+        if (n < SMART_MAX)
+            pos = n++;
+        else if (smart_better(k1, k2, &smart_top[SMART_MAX - 1]))
+            pos = SMART_MAX - 1;                 /* replaces the worst */
+        else
+            continue;
+        while (pos > 0 && smart_better(k1, k2, &smart_top[pos - 1])) {
+            smart_top[pos] = smart_top[pos - 1];
+            pos--;
+        }
+        smart_top[pos].k1 = k1;
+        smart_top[pos].k2 = k2;
+        smart_top[pos].id = tcs.idx_id;
+    }
+    tagcache_search_finish(&tcs);
+
+    /* titles of the winners: first the bytes they need, then the rows */
+    int bytes = 0;
+    if (!tagcache_search(&tcs, tag_title))
+        return -1;
+    for (int i = 0; i < n; i++)
+        bytes += tagcache_retrieve(&tcs, smart_top[i].id, tag_title, tbuf, sizeof tbuf)
+                 ? strlen(tbuf) + 16 : 0;
+    struct lib_list *l;
+    int h = list_alloc(n + 1, bytes + 64, &l);
+    if (h < 0) {
+        tagcache_search_finish(&tcs);
+        return -1;
+    }
+    for (int i = 0; i < n && l->count < l->cap; i++) {
+        if (!tagcache_retrieve(&tcs, smart_top[i].id, tag_title, tbuf, sizeof tbuf))
+            continue;
+        struct lib_entry *e = &l->e[l->count];
+        const char *name = tbuf;
+        e->flags = 0;
+        if (!strcmp(name, UNTAGGED)) {
+            name = unknown_name(tag_title);
+            e->flags |= F_UNKNOWN;
+        }
+        e->name = pool_add(l, name, strlen(name));
+        if (e->name < 0)
+            break;
+        e->id = smart_top[i].id;
+        e->path = -1;
+        e->artist = e->sample = -1;
+        e->disc = e->track = 0;
+        l->count++;
+    }
+    tagcache_search_finish(&tcs);
+    *out = l;
+    return h;
+}
+
+/* Opened afresh on every visit, so play counts are always current. */
+static void smart_init(struct ui_screen *s, int arg)
+{
+    struct lib_view *v = view_new(V_SONGS);
+    ui_set_title(s, smart_names[arg]);
+    s->ctx = v;
+    s->destroy = view_destroy;
+    s->select = songs_select;
+    s->hold_select = songs_hold;
+    ui_list_init(&s->list, 0);
+    s->list.label = view_label;
+    s->list.chevron = view_chevron;
+    if (!v) {
+        open_failed(s);
+        return;
+    }
+    long t0 = current_tick;
+    v->handle = load_smart(arg, &v->list);
+    LIB_TIME(smart_names[arg], t0, v->handle >= 0 ? v->list->count : -1);
+    if (v->handle < 0) {
+        v->list = NULL;
+        open_failed(s);
+        return;
+    }
+    s->list.count = v->list->count;
+    s->list.empty = arg == SMART_ADDED ? "No music" : "No songs played yet";
+}
+
 static void playlists_select(struct ui_screen *s, int i)
 {
     struct lib_view *v = s->ctx;
+    if (i < v->extra) {                          /* a smart list */
+        if (!library_ready())
+            ui_message(library_status());
+        else
+            ui_push(smart_init, i);
+        return;
+    }
+    i -= v->extra;
     strlcpy(next.title, entry_name(v, i), sizeof next.title);
     strlcpy(next_playlist_path, POOL(v->list) + v->list->e[i].path, sizeof next_playlist_path);
     ui_push(playlist_songs_init, 0);
@@ -1239,17 +1591,18 @@ void library_playlists(struct ui_screen *s, int arg)
     s->list.empty = "No playlists";
     if (!v)
         return;
+    v->extra = SMART_COUNT;                      /* the smart lists come first */
+    s->list.count = SMART_COUNT;
     int bytes, n = scan_playlists(NULL, &bytes);
     if (n <= 0)
         return;
     v->handle = list_alloc(n, bytes + 64, &v->list);
     if (v->handle < 0) {
         v->list = NULL;
-        s->list.empty = "Not enough memory";
         return;
     }
     scan_playlists(v->list, NULL);
     sort_list = v->list;
     qsort(v->list->e, v->list->count, sizeof v->list->e[0], cmp_name);
-    s->list.count = v->list->count;
+    s->list.count = v->list->count + SMART_COUNT;
 }

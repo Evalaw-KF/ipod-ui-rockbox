@@ -1488,6 +1488,14 @@ static bool tagnavi_loaded;
 void tagtree_init(void)
 {
     tagnavi_loaded = initialize_tagtree();
+    /* ipod-ui: play counts and last-played times are recorded by these two
+     * handlers, which are only registered when tagnavi.config loaded. newui
+     * does not use the tagnavi menus, so register them either way. */
+    if (!tagnavi_loaded)
+    {
+        add_event(PLAYBACK_EVENT_TRACK_BUFFER, tagtree_buffer_event);
+        add_event(PLAYBACK_EVENT_TRACK_FINISH, tagtree_track_finish_event);
+    }
 }
 
 bool tagtree_ready(void)
