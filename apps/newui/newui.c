@@ -363,6 +363,88 @@ static void do_hold_select(struct ui_screen *s)
         s->hold_select(s, s->list.sel);
 }
 
+#ifdef SIMULATOR
+/* Scripted input for testing (the simulator only). NEWUI_SIM_SCRIPT names a
+ * text file of steps, one per line:  sel menu play left right down up
+ * holdsel (hold Select), hold (toggle the Hold switch), wait <ms>, shot
+ * (save the screen as dump_NNNN.bmp in the simdisk), log <text>.
+ * "down*8" repeats a step quickly (for fast scrolling). Steps are 0.3 s
+ * apart, and the script starts 3 s after boot. */
+#include "screendump.h"
+extern bool hold_button_state;
+static char script_buf[4096];
+static char *script_pos;
+static long script_due, script_release;
+static int script_repeat;
+static char script_step[32];
+
+static void script_open(void)
+{
+    const char *path = getenv("NEWUI_SIM_SCRIPT");
+    FILE *f = path ? fopen(path, "r") : NULL;
+    if (!f)
+        return;
+    size_t n = fread(script_buf, 1, sizeof script_buf - 1, f);
+    fclose(f);
+    script_buf[n] = '\0';
+    script_pos = script_buf;
+    script_due = current_tick + 3 * HZ;
+}
+
+/* The next scripted button, or BUTTON_NONE. */
+static long script_button(void)
+{
+    if (script_release) {                 /* the release of the last press */
+        long b = script_release;
+        script_release = 0;
+        return b;
+    }
+    if (!script_pos || TIME_BEFORE(current_tick, script_due))
+        return BUTTON_NONE;
+    if (script_repeat <= 0) {             /* read the next line */
+        while (*script_pos == '\n' || *script_pos == ' ')
+            script_pos++;
+        if (!*script_pos) {
+            script_pos = NULL;
+            debug_log("script done");
+            return BUTTON_NONE;
+        }
+        char *end = strchr(script_pos, '\n');
+        size_t len = end ? (size_t)(end - script_pos) : strlen(script_pos);
+        if (len >= sizeof script_step)
+            len = sizeof script_step - 1;
+        memcpy(script_step, script_pos, len);
+        script_step[len] = '\0';
+        script_pos += len;
+        char *star = strchr(script_step, '*');
+        script_repeat = star ? atoi(star + 1) : 1;
+        if (star)
+            *star = '\0';
+    }
+    script_repeat--;
+    script_due = current_tick + (script_repeat > 0 ? 3 : 30);
+    const char *st = script_step;
+    long b = BUTTON_NONE;
+    if (!strcmp(st, "sel"))          b = BUTTON_SELECT;
+    else if (!strcmp(st, "menu"))    b = BUTTON_MENU;
+    else if (!strcmp(st, "play"))    b = BUTTON_PLAY;
+    else if (!strcmp(st, "left"))    b = BUTTON_LEFT;
+    else if (!strcmp(st, "right"))   b = BUTTON_RIGHT;
+    else if (!strcmp(st, "down"))    return BUTTON_SCROLL_FWD;
+    else if (!strcmp(st, "up"))      return BUTTON_SCROLL_BACK;
+    else if (!strcmp(st, "holdsel")) return BUTTON_SELECT | BUTTON_MENU;
+    else if (!strcmp(st, "hold"))    hold_button_state = !hold_button_state;
+    else if (!strcmp(st, "shot"))    screen_dump();
+    else if (!strncmp(st, "wait ", 5))
+        script_due = current_tick + atoi(st + 5) * HZ / 1000;
+    else if (!strncmp(st, "log ", 4))
+        debug_log(st + 4);
+    if (b != BUTTON_NONE)
+        script_release = b | BUTTON_REL;
+    return b;
+}
+#endif
+
 void newui_main(void)
 {
     long play_down_tick = 0, last = current_tick;
@@ -373,6 +455,9 @@ void newui_main(void)
      * for LOCK_TICKS without a key; the screen stack is not touched. */
     bool hold_was = false, locked = false, poll_only = false;
     long hold_tick = current_tick, last_draw = 0, hint_until = 0;
+#ifdef SIMULATOR
+    script_open();
+#endif
 
     /* Take the whole screen: no Rockbox status bar or theme. */
     FOR_NB_SCREENS(i)
@@ -448,8 +533,19 @@ void newui_main(void)
         /* While Hold is on, look at the switch often so that turning it off
          * is seen at once; the screen is still only redrawn once a second. */
         long tmo = animating ? FRAME_TICKS : (hold ? HOLD_POLL : HZ);
+#ifdef SIMULATOR
+        if (script_pos || script_release)
+            tmo = 2;                     /* a test script is running */
+#endif
         long btn = button_get_w_tmo(tmo);
         btn_data = button_get_data();
+#ifdef SIMULATOR
+        if (btn == BUTTON_NONE) {
+            btn = script_button();
+            if (btn != BUTTON_NONE)
+                btn_data = 1;
+        }
+#endif
 #ifdef SIMULATOR
         if (btn != BUTTON_NONE && getenv("NEWUI_DEBUG_LOG")) {  /* simulator key log */
             FILE *f = fopen(getenv("NEWUI_DEBUG_LOG"), "a");
