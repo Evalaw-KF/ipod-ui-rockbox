@@ -61,6 +61,7 @@
 #include "talk.h"
 #include "plugin.h"
 #include "misc.h"
+#include "newui/newui.h"
 #include "dircache.h"
 #ifdef HAVE_TAGCACHE
 #include "tagcache.h"
@@ -244,7 +245,7 @@ int main(void)
     /* no calls INIT_ATTR functions after this point anymore!
      * see definition of INIT_ATTR in config.h */
     CHART(">root_menu");
-    root_menu();
+    newui_main();   /* ipod-ui: our interface replaces root_menu() */
 }
 
 /* The disk isn't ready at boot, rblogo is stored in bin and erased after boot */

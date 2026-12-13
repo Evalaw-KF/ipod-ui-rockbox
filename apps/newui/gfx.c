@@ -1,0 +1,234 @@
+/* newui drawing layer. See gfx.h. */
+#include "config.h"
+#include "lcd.h"
+#include "rbunicode.h"
+#include "gfx.h"
+#include "font_ui.h"
+
+/* ---- colours --------------------------------------------------------- */
+
+static const unsigned lcd_level[4] = { LCD_WHITE, LCD_LIGHTGRAY, LCD_DARKGRAY, LCD_BLACK };
+static int cur_fg = -1;
+
+static inline void set_fg(int c)
+{
+    if (c != cur_fg) {
+        lcd_set_foreground(lcd_level[c & 3]);
+        cur_fg = c;
+    }
+}
+
+/* ---- clipping -------------------------------------------------------- */
+
+struct clip { int x0, y0, x1, y1; };          /* x1/y1 exclusive */
+#define CLIP_DEPTH 6
+static struct clip clips[CLIP_DEPTH] = { { 0, 0, UI_W, UI_H } };
+static int clip_top = 0;
+
+static inline int imax(int a, int b) { return a > b ? a : b; }
+static inline int imin(int a, int b) { return a < b ? a : b; }
+
+void gfx_push_clip(int x, int y, int w, int h)
+{
+    const struct clip *c = &clips[clip_top];
+    if (clip_top + 1 >= CLIP_DEPTH)
+        return;
+    struct clip *n = &clips[++clip_top];
+    n->x0 = imax(c->x0, x);       n->y0 = imax(c->y0, y);
+    n->x1 = imin(c->x1, x + w);   n->y1 = imin(c->y1, y + h);
+    if (n->x1 < n->x0) n->x1 = n->x0;
+    if (n->y1 < n->y0) n->y1 = n->y0;
+}
+
+void gfx_pop_clip(void)
+{
+    if (clip_top > 0)
+        clip_top--;
+}
+
+/* ---- primitives ------------------------------------------------------ */
+
+void gfx_clear(void)
+{
+    lcd_set_viewport(NULL);
+    lcd_set_drawmode(DRMODE_SOLID);
+    clip_top = 0;
+    cur_fg = -1;
+    gfx_rect(0, 0, UI_W, UI_H, C_WHITE);
+}
+
+void gfx_update(void)
+{
+    lcd_update();
+}
+
+void gfx_pixel(int x, int y, int c)
+{
+    const struct clip *k = &clips[clip_top];
+    if (x < k->x0 || y < k->y0 || x >= k->x1 || y >= k->y1)
+        return;
+    set_fg(c);
+    lcd_drawpixel(x, y);
+}
+
+void gfx_rect(int x, int y, int w, int h, int c)
+{
+    const struct clip *k = &clips[clip_top];
+    int x0 = imax(x, k->x0), y0 = imax(y, k->y0);
+    int x1 = imin(x + w, k->x1), y1 = imin(y + h, k->y1);
+    if (x1 <= x0 || y1 <= y0)
+        return;
+    set_fg(c);
+    lcd_fillrect(x0, y0, x1 - x0, y1 - y0);
+}
+
+/* Pixel-rounded rectangle, same rule as the mockup's rrect(). */
+void gfx_rrect(int x, int y, int w, int h, int c, int r)
+{
+    for (int j = 0; j < h; j++) {
+        int e = imin(j, h - 1 - j), ins = 0;
+        if (r >= 2)      ins = e == 0 ? 2 : (e == 1 ? 1 : 0);
+        else if (r == 1) ins = e == 0 ? 1 : 0;
+        gfx_rect(x + ins, y + j, w - 2 * ins, 1, c);
+    }
+}
+
+void gfx_icon(int x, int y, const struct ui_icon *icon, int c)
+{
+    for (int j = 0; j < icon->h; j++) {
+        const char *row = icon->rows[j];
+        for (int i = 0; row[i]; i++)
+            if (row[i] == '#')
+                gfx_pixel(x + i, y + j, c);
+    }
+}
+
+/* Battery outline 12x7 with a nub, fill 8x3 (design spec). */
+void gfx_battery(int x, int y, int percent)
+{
+    if (percent < 0)   percent = 0;
+    if (percent > 100) percent = 100;
+    gfx_rect(x, y, 12, 1, C_BLACK);
+    gfx_rect(x, y + 6, 12, 1, C_BLACK);
+    gfx_rect(x, y, 1, 7, C_BLACK);
+    gfx_rect(x + 11, y, 1, 7, C_BLACK);
+    gfx_rect(x + 12, y + 2, 1, 3, C_BLACK);
+    gfx_rect(x + 2, y + 2, (8 * percent + 50) / 100, 3, percent < 20 ? C_DARK : C_BLACK);
+}
+
+/* ---- icons (copied from the mockup) ---------------------------------- */
+
+static const char *const play_rows[]  = { "#...", "##..", "###.", "####", "###.", "##..", "#..." };
+static const char *const pause_rows[] = { "##.##", "##.##", "##.##", "##.##", "##.##", "##.##", "##.##" };
+static const char *const lock_rows[]  = { ".###.", "#...#", "#...#", "#####", "##.##", "##.##", "#####" };
+static const char *const chev_rows[]  = { "#..", ".#.", "..#", ".#.", "#.." };
+
+const struct ui_icon ICON_PLAY  = { 4, 7, play_rows };
+const struct ui_icon ICON_PAUSE = { 5, 7, pause_rows };
+const struct ui_icon ICON_LOCK  = { 5, 7, lock_rows };
+const struct ui_icon ICON_CHEV  = { 3, 5, chev_rows };
+
+/* ---- text ------------------------------------------------------------ */
+
+static const struct ui_glyph *glyph(ucschar_t cp)
+{
+    switch (cp) {                       /* typographic look-alikes */
+        case 0x2018: case 0x2019: cp = '\''; break;
+        case 0x201C: case 0x201D: cp = '"';  break;
+        case 0x2013: case 0x2014: cp = '-';  break;
+    }
+    if (cp >= 32 && cp <= 126 && ui_font_ascii[cp - 32].width)
+        return &ui_font_ascii[cp - 32];
+    for (int i = 0; i < ui_font_extra_count; i++)
+        if (ui_font_extra[i].codepoint == cp)
+            return &ui_font_extra[i].glyph;
+    return &ui_font_ascii['?' - 32];     /* not in the font yet (stage 7) */
+}
+
+static inline int advance(const struct ui_glyph *g, bool bold)
+{
+    return g->width + 1 + (bold ? 1 : 0);
+}
+
+int gfx_text_width(const char *s, bool bold)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    ucschar_t cp;
+    int w = 0;
+    while (*p) {
+        p = utf8decode(p, &cp);
+        w += advance(glyph(cp), bold);
+    }
+    return w ? w - 1 : 0;
+}
+
+static void draw_glyph(int x, int y, const struct ui_glyph *g, int c, bool bold)
+{
+    for (int j = 0; j < UI_FONT_ROWS; j++) {
+        unsigned bits = g->rows[j];
+        for (int i = 0; bits; i++, bits >>= 1)
+            if (bits & 1) {
+                gfx_pixel(x + i, y + j, c);
+                if (bold)
+                    gfx_pixel(x + i + 1, y + j, c);
+            }
+    }
+}
+
+int gfx_text(int x, int y, const char *s, int c, bool bold)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    ucschar_t cp;
+    while (*p) {
+        p = utf8decode(p, &cp);
+        const struct ui_glyph *g = glyph(cp);
+        draw_glyph(x, y, g, c, bold);
+        x += advance(g, bold);
+    }
+    return x;
+}
+
+void gfx_text_fit(int x, int y, const char *s, int max_w, int c, bool bold)
+{
+    if (gfx_text_width(s, bold) <= max_w) {
+        gfx_text(x, y, s, c, bold);
+        return;
+    }
+    /* Same rule as the mockup: the longest prefix such that
+     * prefix (without trailing spaces) + "…" fits in max_w. */
+    const struct ui_glyph *dots = glyph(0x2026);
+    int dots_w = dots->width + (bold ? 1 : 0);
+    const unsigned char *p = (const unsigned char *)s;
+    const unsigned char *cut = p;        /* end of the text we will draw   */
+    int w = 0, cut_w = 0;                /* advance up to p / up to cut    */
+    ucschar_t cp;
+    while (*p) {
+        const unsigned char *next = utf8decode(p, &cp);
+        w += advance(glyph(cp), bold);
+        if (w + dots_w > max_w)
+            break;
+        if (cp != ' ') {                 /* only cut after a visible char */
+            cut = next;
+            cut_w = w;
+        }
+        p = next;
+    }
+    int px = x;
+    for (p = (const unsigned char *)s; p < cut; ) {
+        p = utf8decode(p, &cp);
+        const struct ui_glyph *g = glyph(cp);
+        draw_glyph(px, y, g, c, bold);
+        px += advance(g, bold);
+    }
+    (void)cut_w;
+    draw_glyph(px, y, dots, c, bold);
+}
+
+void gfx_text_centred(int y, const char *s, int c, bool bold)
+{
+    int w = gfx_text_width(s, bold);
+    if (w > UI_W - 2 * UI_MARGIN)
+        gfx_text_fit(UI_MARGIN, y, s, UI_W - 2 * UI_MARGIN, c, bold);
+    else
+        gfx_text((UI_W - w) / 2, y, s, c, bold);
+}
