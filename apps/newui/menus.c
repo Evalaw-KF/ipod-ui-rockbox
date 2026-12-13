@@ -139,6 +139,12 @@ static void format_size(char *buf, size_t n, unsigned long long kib)
 static const char *battery_text(char *buf, size_t n)
 {
     int cv = (battery_voltage() + 5) / 10;     /* centivolts, rounded */
+#if CONFIG_CHARGING >= CHARGING_MONITOR
+    if (charging_state()) {     /* the percentage is meaningless while charging */
+        snprintf(buf, n, "%d.%02d V", cv / 100, cv % 100);
+        return buf;
+    }
+#endif
     snprintf(buf, n, "%d%%  %d.%02d V", battery_level(), cv / 100, cv % 100);
     return buf;
 }

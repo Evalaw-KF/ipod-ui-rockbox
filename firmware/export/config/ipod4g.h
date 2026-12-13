@@ -136,7 +136,7 @@
 /* Define this if you can detect headphones */
 #define HAVE_HEADPHONE_DETECTION
 
-#define BATTERY_CAPACITY_DEFAULT 630 /* default battery capacity */
+#define BATTERY_CAPACITY_DEFAULT 1050 /* this iPod's aftermarket 1050 mAh cell (stock: 630) */
 #define BATTERY_CAPACITY_MIN 630  /* min. capacity selectable */
 #define BATTERY_CAPACITY_MAX 1200 /* max. capacity selectable */
 #define BATTERY_CAPACITY_INC 10   /* capacity increment */

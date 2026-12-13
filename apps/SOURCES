@@ -57,6 +57,7 @@ newui/library.c
 newui/nowplaying.c
 newui/gfx.c
 newui/font_ui.c
+newui/battlog.c
 screens.c
 settings.c
 settings_list.c

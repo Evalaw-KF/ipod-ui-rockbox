@@ -27,6 +27,7 @@
 #include "nowplaying.h"
 #include "rbunicode.h"
 #include "usb_screen.h"
+#include "battlog.h"
 
 #define MAX_DEPTH      8
 #define SLIDE_TICKS    (HZ * 16 / 100)    /* 160 ms */
@@ -168,6 +169,20 @@ static void check_battery(void)
 
 /* ---- drawing --------------------------------------------------------- */
 
+/* Percent to draw in the battery icon. While charging the voltage reads high
+ * (the charger lifts it), so show Apple-style stepping 0/25/50/75/100 once a
+ * second instead; when charged show full; on battery the real level. */
+static int header_battery_percent(void)
+{
+#if CONFIG_CHARGING >= CHARGING_MONITOR
+    if (charging_state())
+        return (int)((current_tick / HZ) % 5) * 25;
+    if (charger_inserted())
+        return 100;
+#endif
+    return battery_level();
+}
+
 static void draw_header(const char *title)
 {
     gfx_rect(0, 0, UI_W, UI_HEADER_H, C_WHITE);
@@ -191,7 +206,7 @@ static void draw_header(const char *title)
     if (charging)
         gfx_icon(UI_W - 28, 6, &ICON_BOLT, C_BLACK);   /* x 132..136, battery at 139 */
 #endif
-    gfx_battery(UI_W - 21, 6, battery_level());
+    gfx_battery(UI_W - 21, 6, header_battery_percent());
     gfx_rect(0, UI_HEADER_H, UI_W, 1, C_LIGHT);
 }
 
@@ -329,6 +344,7 @@ void newui_main(void)
     while (true) {
         library_poll();
         check_battery();
+        battlog_poll();
         long now = current_tick;
         animating = step((int)(now - last), now);
         last = now;
