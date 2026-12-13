@@ -27,6 +27,8 @@ int library_count_albums(void);
 
 /* Boot: restore the last queue and song, paused. False if nothing to resume. */
 bool library_resume(void);
+/* Changes whenever the database is rebuilt or updated after USB. */
+int library_gen(void);
 void library_shuffle_songs(void);
 void library_after_usb(void);
 /* While a big list plays: the song's position in the whole list. */

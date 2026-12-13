@@ -198,9 +198,14 @@ static void menus_about(struct ui_screen *s, int arg)
 {
     (void)arg;
     strlcpy(s->title, "About", sizeof s->title);
-    about_counts[0] = library_count_songs();
-    about_counts[1] = library_count_artists();
-    about_counts[2] = library_count_albums();
+    /* Counting walks the whole database, so do it once per library state. */
+    static int counted_gen = -1;
+    if (counted_gen != library_gen() || about_counts[0] < 0) {
+        about_counts[0] = library_count_songs();
+        about_counts[1] = library_count_artists();
+        about_counts[2] = library_count_albums();
+        counted_gen = library_gen();
+    }
     ui_list_init(&s->list, 8);
     s->list.is_static = true;
     s->list.label = about_label;

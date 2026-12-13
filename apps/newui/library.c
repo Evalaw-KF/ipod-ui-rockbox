@@ -36,24 +36,40 @@
 
 static bool rebuild_requested = false;
 
-#ifdef SIMULATOR   /* timings in the simulator's debug log (NEWUI_DEBUG_LOG) */
+/* How long list loads take: the simulator's debug log (NEWUI_DEBUG_LOG), and
+ * on the iPod /.rockbox/newui-timing.log (started afresh past 32 KB). */
 static void lib_time(const char *what, long start, int count)
 {
+    char line[96];
+    int len = snprintf(line, sizeof line, "%ld lib %s: %d rows, %ld ms\n", current_tick,
+                       what, count, (current_tick - start) * (1000 / HZ));
+#ifdef SIMULATOR
     const char *path = getenv("NEWUI_DEBUG_LOG");
     FILE *f = path ? fopen(path, "a") : NULL;
+    (void)len;
     if (f) {
-        fprintf(f, "%ld lib %s: %d rows, %ld ms\n", current_tick, what, count,
-                (current_tick - start) * (1000 / HZ));
+        fputs(line, f);
         fclose(f);
     }
+#else
+    int fd = open(ROCKBOX_DIR "/newui-timing.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd < 0)
+        return;
+    if (lseek(fd, 0, SEEK_END) > 32 * 1024) {
+        close(fd);
+        fd = open(ROCKBOX_DIR "/newui-timing.log", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd < 0)
+            return;
+    }
+    write(fd, line, len);
+    close(fd);
+#endif
 }
 #define LIB_TIME(what, start, count) lib_time(what, start, count)
-#else
-#define LIB_TIME(what, start, count) do { (void)(start); } while (0)
-#endif
 
 static void src_poll(void);
 static int lib_gen = 1;        /* changes whenever the database is rebuilt */
+int library_gen(void) { return lib_gen; }
 static bool was_ready = false;
 
 void library_poll(void)
@@ -330,14 +346,20 @@ static int query_load(const struct lib_query *q, struct lib_list **out)
 
 int library_count_songs(void)
 {
+    long t0 = current_tick;
     struct lib_query q = { .tag = tag_title, .songs = true };
-    return query_count(&q, NULL);
+    int n = query_count(&q, NULL);
+    LIB_TIME("count songs", t0, n);
+    return n;
 }
 
 int library_count_artists(void)
 {
+    long t0 = current_tick;
     struct lib_query q = { .tag = tag_virt_canonicalartist };
-    return query_count(&q, NULL);
+    int n = query_count(&q, NULL);
+    LIB_TIME("count artists", t0, n);
+    return n;
 }
 
 static int load_albums(struct lib_list **out);
