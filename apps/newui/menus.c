@@ -4,12 +4,15 @@
 #include <stdio.h>
 #include <string.h>
 #include "string-extra.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include "config.h"
 #include "kernel.h"
 #include "audio.h"
 #include "powermgmt.h"
 #include "power.h"
 #include "backlight.h"
+#include "lcd.h"
 #include "settings.h"
 #include "playlist.h"
 #include "misc.h"
@@ -206,10 +209,49 @@ static void menus_about(struct ui_screen *s, int arg)
 
 /* ---- Settings --------------------------------------------------------- */
 
-enum { SET_SHUFFLE, SET_REPEAT, SET_BACKLIGHT, SET_EQ, SET_ABOUT, SET_COUNT };
-static const char *const settings_labels[] = { "Shuffle", "Repeat", "Backlight", "Equalizer", "About" };
-static const bool settings_chev[] = { false, false, false, false, true };
+enum {
+    SET_SHUFFLE, SET_REPEAT, SET_BACKLIGHT, SET_EQ, SET_SOUNDCHECK, SET_SLEEP,
+#ifdef HAVE_HARDWARE_CLICK
+    SET_CLICKER,
+#endif
+#ifdef HAVE_LCD_CONTRAST
+    SET_CONTRAST,
+#endif
+    SET_ABOUT, SET_COUNT
+};
+static const char *const settings_labels[] = {
+    "Shuffle", "Repeat", "Backlight", "Equalizer", "Sound Check", "Sleep Timer",
+#ifdef HAVE_HARDWARE_CLICK
+    "Clicker",
+#endif
+#ifdef HAVE_LCD_CONTRAST
+    "Contrast",
+#endif
+    "About"
+};
+static const bool settings_chev[] = {
+    false, false, false, false, false, false,
+#ifdef HAVE_HARDWARE_CLICK
+    false,
+#endif
+#ifdef HAVE_LCD_CONTRAST
+    true,
+#endif
+    true
+};
 static const struct menu_def settings_def = { settings_labels, settings_chev };
+
+/* Sleep timer: minutes; 0 = off. Rockbox's own timer (powermgmt.c) powers the
+ * player off through the normal shutdown path when it runs out. */
+static const int sleep_choices[] = { 0, 15, 30, 45, 60, 90, 120 };
+#define N_SLEEP (int)(sizeof sleep_choices / sizeof sleep_choices[0])
+static int sleep_idx;          /* what was last chosen (valid while active) */
+
+#ifdef HAVE_LCD_CONTRAST
+#define CONTRAST_STEP    3     /* raw units per row: the full range is 5..63 */
+#define CONTRAST_ROWS    9
+#define CONTRAST_CENTRE  (CONTRAST_ROWS / 2)
+#endif
 
 static const int backlight_choices[] = { 5, 10, 20, 30, 0 };   /* 0 = always on */
 #define N_BACKLIGHT (int)(sizeof backlight_choices / sizeof backlight_choices[0])
@@ -235,6 +277,30 @@ static const char *settings_detail(struct ui_screen *s, int i, char *buf, size_t
         }
         case SET_EQ:
             return global_settings.eq_enabled ? "On" : "Off";
+        case SET_SOUNDCHECK:
+            return global_settings.replaygain_settings.type != REPLAYGAIN_OFF ? "On" : "Off";
+        case SET_SLEEP: {
+            if (!get_sleep_timer_active())
+                return "Off";
+            int mins = (get_sleep_timer() + 59) / 60;     /* recomputed per draw */
+            snprintf(buf, n, "%d min", mins);
+            return buf;
+        }
+#ifdef HAVE_HARDWARE_CLICK
+        case SET_CLICKER:
+            return global_settings.keyclick_hardware ? "On" : "Off";
+#endif
+#ifdef HAVE_LCD_CONTRAST
+        case SET_CONTRAST: {
+            int d = global_settings.contrast - lcd_default_contrast();
+            if (d == 0)
+                return "Default";
+            if (d % CONTRAST_STEP)
+                return "Custom";
+            snprintf(buf, n, "%+d", d / CONTRAST_STEP);
+            return buf;
+        }
+#endif
     }
     return NULL;
 }
@@ -266,6 +332,78 @@ static int next_backlight(int current)
     return backlight_choices[N_BACKLIGHT - 1];
 }
 
+#ifdef HAVE_LCD_CONTRAST
+/* ---- Contrast: a list of steps, applied live as the wheel moves ------- */
+
+static int contrast_value(int row)
+{
+    int v = lcd_default_contrast() + (row - CONTRAST_CENTRE) * CONTRAST_STEP;
+    if (v < MIN_CONTRAST_SETTING) v = MIN_CONTRAST_SETTING;
+    if (v > MAX_CONTRAST_SETTING) v = MAX_CONTRAST_SETTING;
+    return v;
+}
+
+static const char *contrast_label(struct ui_screen *s, int i, char *buf, size_t n)
+{
+    (void)s;
+    if (i == CONTRAST_CENTRE)
+        return "0 (Default)";
+    snprintf(buf, n, "%+d", i - CONTRAST_CENTRE);
+    return buf;
+}
+
+static void contrast_select(struct ui_screen *s, int i)
+{
+    (void)s;
+    global_settings.contrast = contrast_value(i);
+    lcd_set_contrast(global_settings.contrast);
+    settings_save();
+    ui_pop();
+}
+
+static bool contrast_key(struct ui_screen *s, long key, bool repeat)
+{
+    switch (key) {
+        case BUTTON_SCROLL_FWD:
+        case BUTTON_SCROLL_BACK:
+            ui_list_move(&s->list, (key == BUTTON_SCROLL_FWD ? 1 : -1) * ui_wheel_steps(true));
+            lcd_set_contrast(contrast_value(s->list.sel));   /* live preview */
+            return true;
+        case BUTTON_MENU:
+            if (!repeat)       /* leaving without Select: back to the saved value */
+                lcd_set_contrast(global_settings.contrast);
+            return false;      /* the normal handler pops the screen */
+    }
+    return false;
+}
+
+static void menus_contrast(struct ui_screen *s, int arg)
+{
+    (void)arg;
+    strlcpy(s->title, "Contrast", sizeof s->title);
+    ui_list_init(&s->list, CONTRAST_ROWS);
+    /* Start on the current value if it is one of the rows, else on the
+     * default, so there is always a safe reference to go back to. */
+    int sel = CONTRAST_CENTRE;
+    for (int r = 0; r < CONTRAST_ROWS; r++)
+        if (contrast_value(r) == global_settings.contrast)
+            sel = r;
+#ifdef SIMULATOR
+    if (getenv("NEWUI_DEBUG_LOG")) {
+        FILE *f = fopen(getenv("NEWUI_DEBUG_LOG"), "a");
+        if (f) { fprintf(f, "contrast open: setting=%d sel=%d\n", global_settings.contrast, sel); fclose(f); }
+    }
+#endif
+    s->list.sel = sel;
+    s->list.top = sel >= UI_LIST_VISIBLE ? sel - UI_LIST_VISIBLE + 1 : 0;
+    s->list.bar_q = sel * UI_ROW * 16;            /* list.c: 16 steps per px */
+    s->list.scroll_q = s->list.top * UI_ROW * 16;
+    s->list.label = contrast_label;
+    s->select = contrast_select;
+    s->key = contrast_key;
+}
+#endif
+
 static void settings_select(struct ui_screen *s, int i)
 {
     (void)s;
@@ -291,6 +429,31 @@ static void settings_select(struct ui_screen *s, int i)
             global_settings.eq_enabled = !global_settings.eq_enabled;
             eq_enabled_option_callback(global_settings.eq_enabled);
             break;
+        case SET_SOUNDCHECK:
+            /* On = album gain, or track gain when shuffling (REPLAYGAIN_SHUFFLE) */
+            global_settings.replaygain_settings.type =
+                global_settings.replaygain_settings.type == REPLAYGAIN_OFF
+                ? REPLAYGAIN_SHUFFLE : REPLAYGAIN_OFF;
+            replaygain_update();       /* applies it to the DSP at once */
+            break;
+        case SET_SLEEP:
+            /* the timer is not a saved setting: it is a one-shot */
+            sleep_idx = get_sleep_timer_active() ? (sleep_idx + 1) % N_SLEEP : 1;
+            set_sleeptimer_duration(sleep_choices[sleep_idx]);   /* 0 cancels */
+            return;
+#ifdef HAVE_HARDWARE_CLICK
+        case SET_CLICKER:
+            /* newui calls keyclick_click() for every key press, which reads this */
+            global_settings.keyclick_hardware = !global_settings.keyclick_hardware;
+            if (!global_settings.keyclick_hardware)
+                global_settings.keyclick = 0;     /* nothing else may click either */
+            break;
+#endif
+#ifdef HAVE_LCD_CONTRAST
+        case SET_CONTRAST:
+            ui_push(menus_contrast, 0);
+            return;
+#endif
         case SET_ABOUT:
             ui_push(menus_about, 0);
             return;

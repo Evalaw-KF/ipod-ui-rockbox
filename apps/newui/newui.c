@@ -414,6 +414,14 @@ void newui_main(void)
         long key = btn & ~(BUTTON_REPEAT | BUTTON_REL);
         bool rel = btn & BUTTON_REL, rep = btn & BUTTON_REPEAT;
 
+#ifdef HAVE_HARDWARE_CLICK
+        if (!rel) {                      /* the piezo click, if Clicker is on */
+            long click = btn;
+            if (btn & (BUTTON_SCROLL_FWD | BUTTON_SCROLL_BACK))
+                click &= ~BUTTON_REPEAT; /* click on every wheel step, like Apple */
+            keyclick_click(true, click);
+        }
+#endif
         if (key == BUTTON_PLAY) {        /* tap = play/pause, hold = power off */
             if (!rel && !rep) { play_down = true; play_down_tick = current_tick; }
             else if (rep && play_down && TIME_AFTER(current_tick, play_down_tick + POWEROFF_HOLD)) {
