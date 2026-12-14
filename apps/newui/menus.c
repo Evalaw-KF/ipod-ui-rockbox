@@ -222,7 +222,7 @@ static void menus_about(struct ui_screen *s, int arg)
 /* ---- Settings --------------------------------------------------------- */
 
 enum {
-    SET_SHUFFLE, SET_REPEAT, SET_BACKLIGHT, SET_EQ, SET_SOUNDCHECK, SET_CROSSFEED, SET_SLEEP,
+    SET_SHUFFLE, SET_REPEAT, SET_BACKLIGHT, SET_EQ, SET_SOUNDCHECK, SET_CROSSFEED, SET_SLEEP, SET_AUTOOFF,
 #ifdef HAVE_HARDWARE_CLICK
     SET_CLICKER,
 #endif
@@ -232,7 +232,7 @@ enum {
     SET_DATETIME, SET_CLOCK, SET_ALARM, SET_ABOUT, SET_COUNT
 };
 static const char *const settings_labels[] = {
-    "Shuffle", "Repeat", "Backlight", "EQ", "Sound Check", "Crossfeed", "Sleep Timer",
+    "Shuffle", "Repeat", "Backlight", "EQ", "Sound Check", "Crossfeed", "Sleep Timer", "Auto Off",
 #ifdef HAVE_HARDWARE_CLICK
     "Clicker",
 #endif
@@ -242,7 +242,7 @@ static const char *const settings_labels[] = {
     "Date & Time", "Clock", "Alarm", "About"
 };
 static const bool settings_chev[] = {
-    false, false, false, true, false, false, false,
+    false, false, false, true, false, false, false, false,
 #ifdef HAVE_HARDWARE_CLICK
     false,
 #endif
@@ -257,6 +257,9 @@ static const struct menu_def settings_def = { settings_labels, settings_chev };
  * player off through the normal shutdown path when it runs out. */
 static const int sleep_choices[] = { 0, 15, 30, 45, 60, 90, 120 };
 #define N_SLEEP (int)(sizeof sleep_choices / sizeof sleep_choices[0])
+/* Auto Off: Rockbox's "idle poweroff", minutes idle (paused or stopped) */
+static const int autooff_choices[] = { 0, 5, 10, 15, 30, 60 };
+#define N_AUTOOFF (int)(sizeof autooff_choices / sizeof autooff_choices[0])
 static int sleep_idx;          /* what was last chosen (valid while active) */
 
 #ifdef HAVE_LCD_CONTRAST
@@ -293,6 +296,11 @@ static const char *settings_detail(struct ui_screen *s, int i, char *buf, size_t
             return global_settings.replaygain_settings.type != REPLAYGAIN_OFF ? "On" : "Off";
         case SET_CROSSFEED:
             return global_settings.crossfeed ? "On" : "Off";
+        case SET_AUTOOFF:
+            if (global_settings.poweroff <= 0)
+                return "Off";
+            snprintf(buf, n, "%d min", global_settings.poweroff);
+            return buf;
         case SET_SLEEP: {
             if (!get_sleep_timer_active())
                 return "Off";
@@ -625,6 +633,14 @@ static void settings_select(struct ui_screen *s, int i)
             global_settings.crossfeed = global_settings.crossfeed ? 0 : 1;
             dsp_set_crossfeed_type(global_settings.crossfeed);
             break;
+        case SET_AUTOOFF: {
+            int k = 0;                 /* the next choice after the current one */
+            while (k < N_AUTOOFF && autooff_choices[k] <= global_settings.poweroff)
+                k++;
+            global_settings.poweroff = autooff_choices[k % N_AUTOOFF];
+            set_poweroff_timeout(global_settings.poweroff);
+            break;
+        }
         case SET_SLEEP:
             /* the timer is not a saved setting: it is a one-shot */
             sleep_idx = get_sleep_timer_active() ? (sleep_idx + 1) % N_SLEEP : 1;
