@@ -5,5 +5,7 @@
 
 /* Cheap; call on every pass of the main loop. */
 void battlog_poll(void);
+/* Write any readings held in memory: call before powering off. */
+void battlog_flush(void);
 
 #endif

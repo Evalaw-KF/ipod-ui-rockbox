@@ -100,6 +100,12 @@ static void add_line(int state)
     pending_len += len;
 }
 
+void battlog_flush(void)
+{
+    add_line(current_state());        /* the last reading before power-off */
+    flush();
+}
+
 void battlog_poll(void)
 {
     static int last_state = -1;

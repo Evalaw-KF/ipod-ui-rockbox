@@ -592,6 +592,8 @@ void newui_main(void)
         }
 
         if (IS_SYSEVENT(btn)) {          /* USB, power-off and other system events */
+            if (btn == SYS_POWEROFF || btn == SYS_REBOOT)
+                battlog_flush();         /* readings held while idle */
             if (default_event_handler(btn) == SYS_USB_CONNECTED) {
                 /* USB has finished: files may have changed */
                 ui_root();
