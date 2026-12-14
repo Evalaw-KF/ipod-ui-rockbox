@@ -25,6 +25,7 @@
 #include "nowplaying.h"
 #include "lock.h"
 #include "eq.h"
+#include "crossfeed.h"
 #include "alarm.h"
 #include "extras.h"
 
@@ -221,7 +222,7 @@ static void menus_about(struct ui_screen *s, int arg)
 /* ---- Settings --------------------------------------------------------- */
 
 enum {
-    SET_SHUFFLE, SET_REPEAT, SET_BACKLIGHT, SET_EQ, SET_SOUNDCHECK, SET_SLEEP,
+    SET_SHUFFLE, SET_REPEAT, SET_BACKLIGHT, SET_EQ, SET_SOUNDCHECK, SET_CROSSFEED, SET_SLEEP,
 #ifdef HAVE_HARDWARE_CLICK
     SET_CLICKER,
 #endif
@@ -231,7 +232,7 @@ enum {
     SET_DATETIME, SET_CLOCK, SET_ALARM, SET_ABOUT, SET_COUNT
 };
 static const char *const settings_labels[] = {
-    "Shuffle", "Repeat", "Backlight", "EQ", "Sound Check", "Sleep Timer",
+    "Shuffle", "Repeat", "Backlight", "EQ", "Sound Check", "Crossfeed", "Sleep Timer",
 #ifdef HAVE_HARDWARE_CLICK
     "Clicker",
 #endif
@@ -241,7 +242,7 @@ static const char *const settings_labels[] = {
     "Date & Time", "Clock", "Alarm", "About"
 };
 static const bool settings_chev[] = {
-    false, false, false, true, false, false,
+    false, false, false, true, false, false, false,
 #ifdef HAVE_HARDWARE_CLICK
     false,
 #endif
@@ -290,6 +291,8 @@ static const char *settings_detail(struct ui_screen *s, int i, char *buf, size_t
             return eq_preset_name();
         case SET_SOUNDCHECK:
             return global_settings.replaygain_settings.type != REPLAYGAIN_OFF ? "On" : "Off";
+        case SET_CROSSFEED:
+            return global_settings.crossfeed ? "On" : "Off";
         case SET_SLEEP: {
             if (!get_sleep_timer_active())
                 return "Off";
@@ -615,6 +618,12 @@ static void settings_select(struct ui_screen *s, int i)
                 global_settings.replaygain_settings.type == REPLAYGAIN_OFF
                 ? REPLAYGAIN_SHUFFLE : REPLAYGAIN_OFF;
             replaygain_update();       /* applies it to the DSP at once */
+            break;
+        case SET_CROSSFEED:
+            /* On = Rockbox's Meier crossfeed: a little of each channel into
+             * the other, so hard-panned recordings are easier on headphones */
+            global_settings.crossfeed = global_settings.crossfeed ? 0 : 1;
+            dsp_set_crossfeed_type(global_settings.crossfeed);
             break;
         case SET_SLEEP:
             /* the timer is not a saved setting: it is a one-shot */

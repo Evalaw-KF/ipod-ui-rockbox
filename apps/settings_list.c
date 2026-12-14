@@ -1932,7 +1932,8 @@ const struct settings_list settings[] = {
                    "track,album,track shuffle,off", NULL, 4, ID2P(LANG_TRACK_GAIN),
                    ID2P(LANG_ALBUM_GAIN), ID2P(LANG_SHUFFLE_GAIN), ID2P(LANG_OFF)),
     OFFON_SETTING(F_SOUNDSETTING, replaygain_settings.noclip,
-                  LANG_REPLAYGAIN_NOCLIP, false, "replaygain noclip", NULL),
+                  LANG_REPLAYGAIN_NOCLIP, true /* newui: Sound Check never clips */,
+                  "replaygain noclip", NULL),
     INT_SETTING_NOWRAP(F_SOUNDSETTING, replaygain_settings.preamp,
                        LANG_REPLAYGAIN_PREAMP, 0, "replaygain preamp",
                        UNIT_DB, -120, 120, 5, db_format, get_dec_talkid, NULL),
@@ -2033,7 +2034,8 @@ const struct settings_list settings[] = {
 #undef EQ_BAND
 
     /* dithering */
-    OFFON_SETTING(F_SOUNDSETTING, dithering_enabled, LANG_DITHERING, false,
+    OFFON_SETTING(F_SOUNDSETTING, dithering_enabled, LANG_DITHERING,
+                  true /* newui: cheap, helps whenever EQ or Sound Check run */,
                   "dithering enabled", dsp_dither_enable),
     /* surround */
      TABLE_SETTING(F_TIME_SETTING | F_SOUNDSETTING, surround_enabled,

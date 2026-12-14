@@ -99,11 +99,6 @@ static void line_at(int x, int w, const char *s, int y, int c, bool bold, long n
     gfx_text_marquee(x, y, s, w, c, bold, ui_motion() ? now - np.track_tick : -1);
 }
 
-static void line(const char *s, int y, int c, bool bold, long now)
-{
-    line_at(L, CW, s, y, c, bold, now);
-}
-
 /* ---- album art ------------------------------------------------------------
  * Rockbox's buffering thread decodes the art (embedded JPEG, or cover.jpg /
  * folder.jpg / <album>.jpg / cover.bmp in the folder, as chosen by the
